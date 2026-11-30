@@ -35,3 +35,9 @@ yarn-error.*
 
 # typescript
 *.tsbuildinfo
+
+# large offline SQLite databases (hosted in bayan-offline-packs GitHub Release v1.0.0)
+assets/db/*.db
+*.keystore
+android/
+.expo_verify_dist/
