@@ -11,6 +11,23 @@ import {
   TRANSLATIONS,
 } from "./catalog";
 import { buildSearchWhere } from "../utils/formatters";
+import {
+  getHindiAyah,
+  getHindiSurahMap,
+  getIstilahatChapters,
+  getIstilahatItems,
+  KNOWLEDGE_DB_BYTES,
+  KNOWLEDGE_DB_FILENAME,
+  KNOWLEDGE_REMOTE_URL,
+  resetKnowledgeDbPromise,
+} from "./knowledgeDb";
+import {
+  getPackMissingMessage,
+  OfflinePackKey,
+  OfflinePackRequiredError,
+} from "./packErrors";
+
+export { getPackMissingMessage, OfflinePackKey, OfflinePackRequiredError };
 
 export interface SurahRow {
   SurahNumber: number;
@@ -54,6 +71,9 @@ export interface AyahViewRow {
   T1Text: string | null;
   T2Text: string | null;
   TafseerText: string | null;
+  UrduAudioText?: string | null;
+  HindiAudioText?: string | null;
+  EnglishAudioText?: string | null;
   hadithLinks: AyahHadithLink[];
 }
 
@@ -184,6 +204,7 @@ export interface HomeMoments {
     SurahArabic: string;
     TranslationUrdu: string;
     TranslationEnglish: string;
+    TranslationHindi?: string;
     HadithCount: number;
   };
   hadith: HadithRow;
@@ -223,10 +244,12 @@ export interface DbInitProgress {
 }
 
 const SHARD_BYTES: Record<DbShard, number> = {
-  core: 236654592,
+  core: 57462784,
   hadith1: 200859648,
   hadith2: 261865472,
 };
+const TAFSEER_LIB_FILENAME = "bayan_tafseer_library.db";
+const TAFSEER_LIB_BYTES = 179191808;
 const TOTAL_ALL_BYTES = SHARD_BYTES.core + SHARD_BYTES.hadith1 + SHARD_BYTES.hadith2;
 
 type DbShard = "core" | "hadith1" | "hadith2";
@@ -309,33 +332,11 @@ async function openShard(
       await FileSystem.deleteAsync(targetPath, { idempotent: true });
     }
 
-    currentStage = `Downloading ${label}...`;
-    emitProgress();
-
     if (typeof moduleIdOrUrl === "string") {
-      let lastEmit = 0;
-      const resumable = FileSystem.createDownloadResumable(
-        moduleIdOrUrl,
-        partPath,
-        {},
-        (dp) => {
-          const totalExp = dp.totalBytesExpectedToWrite > 0 ? dp.totalBytesExpectedToWrite : expected;
-          const clamped = Math.min(expected, Math.round((dp.totalBytesWritten / totalExp) * expected));
-          shardBytesDone[shard] = clamped;
-          const now = Date.now();
-          if (now - lastEmit > 120 || clamped >= expected) {
-            lastEmit = now;
-            emitProgress();
-          }
-        }
-      );
-      const res = await resumable.downloadAsync();
-      if (!res?.uri) {
-        throw new Error(`Failed to download ${filename}`);
-      }
-      await FileSystem.moveAsync({ from: res.uri, to: targetPath });
-      shardBytesDone[shard] = expected;
+      throw new OfflinePackRequiredError(shard, label);
     } else {
+      currentStage = `Preparing ${label}...`;
+      emitProgress();
       const asset = Asset.fromModule(moduleIdOrUrl);
       if (asset.localUri) {
         await FileSystem.copyAsync({ from: asset.localUri, to: targetPath });
@@ -387,7 +388,7 @@ async function openShard(
 }
 
 export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
-  return openShard("core", "bayan_core.db", require("../../assets/db/bayan_core.db"), "Quran, Tafseer & Links");
+  return openShard("core", "bayan_quran_dua.db", require("../../assets/db/bayan_quran_dua.db"), "Quran & Dua/Azkaar");
 }
 
 export async function getHadithDb(bookTable: string): Promise<SQLite.SQLiteDatabase> {
@@ -420,7 +421,8 @@ const lazyDbPromises: Record<string, Promise<SQLite.SQLiteDatabase> | null> = {}
 async function openLazyRemoteDb(
   filename: string,
   expectedBytes: number,
-  remoteUrl: string
+  packKey: OfflinePackKey,
+  packLabel: string
 ): Promise<SQLite.SQLiteDatabase> {
   const existing = lazyDbPromises[filename];
   if (existing) return existing;
@@ -431,20 +433,9 @@ async function openLazyRemoteDb(
     }
     const sqliteDir = `${FileSystem.documentDirectory}SQLite`;
     const targetPath = `${sqliteDir}/${filename}`;
-    const partPath = `${targetPath}.part`;
-    const dirInfo = await FileSystem.getInfoAsync(sqliteDir);
-    if (!dirInfo.exists) {
-      await FileSystem.makeDirectoryAsync(sqliteDir, { intermediates: true });
-    }
     const dbInfo = await FileSystem.getInfoAsync(targetPath);
     if (!dbInfo.exists || (dbInfo.size ?? 0) < expectedBytes * 0.9) {
-      if (dbInfo.exists) {
-        await FileSystem.deleteAsync(targetPath, { idempotent: true });
-      }
-      const resumable = FileSystem.createDownloadResumable(remoteUrl, partPath);
-      const res = await resumable.downloadAsync();
-      if (!res?.uri) throw new Error(`Failed to download ${filename}`);
-      await FileSystem.moveAsync({ from: res.uri, to: targetPath });
+      throw new OfflinePackRequiredError(packKey, packLabel);
     }
     return SQLite.openDatabaseAsync(filename);
   })().catch((err) => {
@@ -459,7 +450,7 @@ async function openLazyRemoteDb(
 const RIJAL_DB_BYTES = 90315776;
 
 export async function getRijalDb(): Promise<SQLite.SQLiteDatabase> {
-  return openLazyRemoteDb("bayan_rijal.db", RIJAL_DB_BYTES, `${PACK_BASE_URL}/bayan_rijal.db`);
+  return openLazyRemoteDb("bayan_rijal.db", RIJAL_DB_BYTES, "rijal", "Asma-ur-Rijal (115,735 Narrators)");
 }
 
 export async function lookupRijalByNormNames(
@@ -500,7 +491,142 @@ export interface HadithSharhInfo {
 const SHARH_DB_BYTES = 121980000;
 
 export async function getSharhDb(): Promise<SQLite.SQLiteDatabase> {
-  return openLazyRemoteDb("bayan_sharh_v2.db", SHARH_DB_BYTES, `${PACK_BASE_URL}/bayan_sharh.db`);
+  return openLazyRemoteDb(
+    "bayan_sharh_v2.db",
+    SHARH_DB_BYTES,
+    "sharh",
+    "Hadith Sharh & Usool (15.6k + 2 Books)"
+  );
+}
+
+export async function getTafseerLibDb(): Promise<SQLite.SQLiteDatabase> {
+  return openLazyRemoteDb(
+    TAFSEER_LIB_FILENAME,
+    TAFSEER_LIB_BYTES,
+    "tafseerLib",
+    "12 Tafseers & Islamic Library (Seerah, Fiqh, Tareekh)"
+  );
+}
+
+export async function getTafseerLibDbOptional(): Promise<SQLite.SQLiteDatabase | null> {
+  if (Platform.OS === "web") return null;
+  if (lazyDbPromises[TAFSEER_LIB_FILENAME]) {
+    try {
+      return await lazyDbPromises[TAFSEER_LIB_FILENAME];
+    } catch {
+      return null;
+    }
+  }
+  const info = await FileSystem.getInfoAsync(`${FileSystem.documentDirectory}SQLite/${TAFSEER_LIB_FILENAME}`);
+  if (!info.exists || (info.size ?? 0) < TAFSEER_LIB_BYTES * 0.9) {
+    return null;
+  }
+  return getTafseerLibDb();
+}
+
+export interface OfflinePackStatus {
+  key: OfflinePackKey;
+  label: string;
+  filename: string;
+  sizeMB: number;
+  downloaded: boolean;
+}
+
+const OFFLINE_PACK_SPECS: {
+  key: OfflinePackKey;
+  label: string;
+  filename: string;
+  expectedBytes: number;
+  remoteFile: string;
+}[] = [
+    { key: "core", label: "Quran & Dua / Azkaar (Bundled)", filename: "bayan_quran_dua.db", expectedBytes: SHARD_BYTES.core, remoteFile: "bayan_quran_dua.db" },
+    { key: "tafseerLib", label: "12 Tafseers & Islamic Library (Seerah, Fiqh, Tareekh)", filename: TAFSEER_LIB_FILENAME, expectedBytes: TAFSEER_LIB_BYTES, remoteFile: TAFSEER_LIB_FILENAME },
+    { key: "knowledge", label: "Science, Non-Muslim Q&A & Istilahat", filename: KNOWLEDGE_DB_FILENAME, expectedBytes: KNOWLEDGE_DB_BYTES, remoteFile: KNOWLEDGE_DB_FILENAME },
+    { key: "hadith1", label: "Hadith Part 1 (Bukhari–Silsila)", filename: "bayan_hadith_1.db", expectedBytes: SHARD_BYTES.hadith1, remoteFile: "bayan_hadith_1.db" },
+    { key: "hadith2", label: "Hadith Part 2 (Ahmad–Kanz)", filename: "bayan_hadith_2.db", expectedBytes: SHARD_BYTES.hadith2, remoteFile: "bayan_hadith_2.db" },
+    { key: "rijal", label: "Asma-ur-Rijal (115,735 Narrators)", filename: "bayan_rijal.db", expectedBytes: RIJAL_DB_BYTES, remoteFile: "bayan_rijal.db" },
+    { key: "sharh", label: "Hadith Sharh & Usool (15.6k + 2 Books)", filename: "bayan_sharh_v2.db", expectedBytes: SHARH_DB_BYTES, remoteFile: "bayan_sharh.db" },
+  ];
+
+export async function getOfflinePacksStatus(): Promise<OfflinePackStatus[]> {
+  if (Platform.OS === "web") {
+    return OFFLINE_PACK_SPECS.map((s) => ({
+      key: s.key,
+      label: s.label,
+      filename: s.filename,
+      sizeMB: Math.round(s.expectedBytes / (1024 * 1024)),
+      downloaded: false,
+    }));
+  }
+  const sqliteDir = `${FileSystem.documentDirectory}SQLite`;
+  const out: OfflinePackStatus[] = [];
+  for (const s of OFFLINE_PACK_SPECS) {
+    const info = await FileSystem.getInfoAsync(`${sqliteDir}/${s.filename}`);
+    const downloaded = Boolean(info.exists && (info.size ?? 0) >= s.expectedBytes * 0.9);
+    out.push({
+      key: s.key,
+      label: s.label,
+      filename: s.filename,
+      sizeMB: Math.round(s.expectedBytes / (1024 * 1024)),
+      downloaded,
+    });
+  }
+  return out;
+}
+
+export async function downloadOfflinePack(
+  key: OfflinePackKey,
+  onProgress?: (pct: number) => void
+): Promise<void> {
+  const spec = OFFLINE_PACK_SPECS.find((s) => s.key === key);
+  if (!spec || Platform.OS === "web") return;
+  if (key === "core") {
+    await getDatabase();
+    onProgress?.(100);
+    return;
+  }
+  const sqliteDir = `${FileSystem.documentDirectory}SQLite`;
+  const targetPath = `${sqliteDir}/${spec.filename}`;
+  const partPath = `${targetPath}.part`;
+  const dirInfo = await FileSystem.getInfoAsync(sqliteDir);
+  if (!dirInfo.exists) {
+    await FileSystem.makeDirectoryAsync(sqliteDir, { intermediates: true });
+  }
+  const info = await FileSystem.getInfoAsync(targetPath);
+  if (info.exists && (info.size ?? 0) >= spec.expectedBytes * 0.9) {
+    onProgress?.(100);
+    return;
+  }
+  if (info.exists) {
+    await FileSystem.deleteAsync(targetPath, { idempotent: true });
+  }
+  const downloadUrl = key === "knowledge" ? KNOWLEDGE_REMOTE_URL : `${PACK_BASE_URL}/${spec.remoteFile}`;
+  const resumable = FileSystem.createDownloadResumable(
+    downloadUrl,
+    partPath,
+    {},
+    (dp) => {
+      const totalExp = dp.totalBytesExpectedToWrite > 0 ? dp.totalBytesExpectedToWrite : spec.expectedBytes;
+      const pct = Math.min(99, Math.max(0, Math.round((dp.totalBytesWritten / totalExp) * 100)));
+      onProgress?.(pct);
+    }
+  );
+  const res = await resumable.downloadAsync();
+  if (!res?.uri) throw new Error(`Failed to download ${spec.filename}`);
+  await FileSystem.moveAsync({ from: res.uri, to: targetPath });
+
+  if (key === "knowledge") {
+    resetKnowledgeDbPromise();
+  } else if (key === "hadith1" || key === "hadith2") {
+    delete shardPromises[key];
+    shardBytesDone[key] = SHARD_BYTES[key];
+    shardReady[key] = true;
+    currentStage = `${spec.label} ready`;
+    emitProgress();
+  } else {
+    lazyDbPromises[spec.filename] = null;
+  }
+  onProgress?.(100);
 }
 
 export async function getHadithSharhAndGrade(
@@ -603,10 +729,35 @@ export async function ensureUserTables(): Promise<void> {
       subtitle TEXT,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS user_app_state (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
     INSERT OR IGNORE INTO user_collections (name) VALUES ('Favorites');
     INSERT OR IGNORE INTO user_collections (name) VALUES ('Daily Study');
   `);
   userTablesReady = true;
+}
+
+export async function getAppStateFlag(key: string): Promise<string | null> {
+  if (Platform.OS === "web") return null;
+  await ensureUserTables();
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<{ value: string }>(
+    "SELECT value FROM user_app_state WHERE key = ? LIMIT 1",
+    [key]
+  );
+  return row?.value ?? null;
+}
+
+export async function setAppStateFlag(key: string, value: string): Promise<void> {
+  if (Platform.OS === "web") return;
+  await ensureUserTables();
+  const db = await getDatabase();
+  await db.runAsync(
+    "INSERT OR REPLACE INTO user_app_state (key, value) VALUES (?, ?)",
+    [key, value]
+  );
 }
 
 export async function initCoreDatabase(): Promise<void> {
@@ -615,8 +766,18 @@ export async function initCoreDatabase(): Promise<void> {
 }
 
 export async function initRemainingDatabasesInBackground(): Promise<void> {
-  await getHadithDb("bukhari");
-  await getHadithDb("musnadahmad");
+  if (Platform.OS === "web") return;
+  const sqliteDir = `${FileSystem.documentDirectory}SQLite`;
+  const [h1Info, h2Info] = await Promise.all([
+    FileSystem.getInfoAsync(`${sqliteDir}/bayan_hadith_1.db`),
+    FileSystem.getInfoAsync(`${sqliteDir}/bayan_hadith_2.db`),
+  ]);
+  if (h1Info.exists && (h1Info.size ?? 0) >= SHARD_BYTES.hadith1 * 0.98) {
+    await getHadithDb("bukhari");
+  }
+  if (h2Info.exists && (h2Info.size ?? 0) >= SHARD_BYTES.hadith2 * 0.98) {
+    await getHadithDb("musnadahmad");
+  }
 }
 
 export async function initAllDatabases(): Promise<void> {
@@ -625,7 +786,8 @@ export async function initAllDatabases(): Promise<void> {
   await getHadithDb("musnadahmad");
 }
 
-const VALID_TRANS_COLS = new Set(TRANSLATIONS.map((t) => t.col));
+const HINDI_TRANS_COLS = new Set(["HindiNadwi", "HindiFarooq"]);
+const VALID_TRANS_COLS = new Set(TRANSLATIONS.filter((t) => !HINDI_TRANS_COLS.has(t.col)).map((t) => t.col));
 const VALID_TAFSEER_TABLES = new Set(TAFSEERS.map((t) => t.table));
 
 export async function getHomeMoments(): Promise<HomeMoments> {
@@ -651,12 +813,14 @@ export async function getHomeMoments(): Promise<HomeMoments> {
     [randomAyahId]
   );
 
-  const linkRow = ayah
-    ? await db.getFirstAsync<{ cnt: number }>(
-      "SELECT COUNT(*) AS cnt FROM ayah_hadith_links WHERE surah_number = ? AND ayah_number = ?",
-      [ayah.SurahNumber, ayah.AyahNumber]
-    )
-    : { cnt: 0 };
+  const tlDb = await getTafseerLibDbOptional();
+  const linkRow =
+    ayah && tlDb
+      ? await tlDb.getFirstAsync<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM ayah_hadith_links WHERE surah_number = ? AND ayah_number = ?",
+        [ayah.SurahNumber, ayah.AyahNumber]
+      )
+      : { cnt: 0 };
 
   let hadith: HadithRow | null = null;
   if (shardReady.hadith1) {
@@ -678,9 +842,13 @@ export async function getHomeMoments(): Promise<HomeMoments> {
     "SELECT id, book, title, intro, arabic_text, translation, virtues FROM dua ORDER BY RANDOM() LIMIT 1"
   );
 
-  const linkStats = await db.getFirstAsync<{ total: number; ayahs: number }>(
-    "SELECT COUNT(*) AS total, COUNT(DISTINCT surah_number || ':' || ayah_number) AS ayahs FROM ayah_hadith_links"
-  );
+  const hindiAyah = ayah ? await getHindiAyah(ayah.SurahNumber, ayah.AyahNumber) : null;
+
+  const linkStats = tlDb
+    ? await tlDb.getFirstAsync<{ total: number; ayahs: number }>(
+      "SELECT COUNT(*) AS total, COUNT(DISTINCT surah_number || ':' || ayah_number) AS ayahs FROM ayah_hadith_links"
+    )
+    : { total: 5423, ayahs: 1314 };
 
   return {
     ayah: {
@@ -691,6 +859,7 @@ export async function getHomeMoments(): Promise<HomeMoments> {
       SurahArabic: ayah?.SurahArabic ?? "الفاتحة",
       TranslationUrdu: ayah?.TranslationUrdu ?? "",
       TranslationEnglish: ayah?.TranslationEnglish ?? "",
+      TranslationHindi: hindiAyah?.HindiNadwi ?? hindiAyah?.HindiFarooq ?? "",
       HadithCount: linkRow?.cnt ?? 0,
     },
     hadith: hadith ?? {
@@ -749,61 +918,97 @@ export async function getSurahAyahs(
   const c2 = VALID_TRANS_COLS.has(trans2Col) ? trans2Col : "SaheehInternational";
   const tf = VALID_TAFSEER_TABLES.has(tafseerTable) ? tafseerTable : "ibnekaseer";
 
-  const rows = await db.getAllAsync<Omit<AyahViewRow, "hadithLinks">>(
-    `SELECT a.SurahNumber, a.AyahNumber, a.AyahTextQalam, a.AyahTextMuhammadi, a.AyahTextPdms, a.AyahTextPlain,
-            a.ParahNumber, a.Ruku, a.Sajda,
-            t."${c1}" AS T1Text, t."${c2}" AS T2Text,
-            tf.Tafseer AS TafseerText
-     FROM ayah a
-     LEFT JOIN translations t ON t.SurahNumber = a.SurahNumber AND t.AyahNumber = a.AyahNumber
-     LEFT JOIN "${tf}" tf ON tf.SurahNumber = a.SurahNumber AND tf.AyahNumber = a.AyahNumber
-     WHERE a.SurahNumber = ?
-     ORDER BY a.AyahNumber ASC`,
-    [surahNumber]
-  );
+  const [rows, hindiMap, tlDb] = await Promise.all([
+    db.getAllAsync<Omit<AyahViewRow, "hadithLinks" | "HindiAudioText" | "TafseerText">>(
+      `SELECT a.SurahNumber, a.AyahNumber, a.AyahTextQalam, a.AyahTextMuhammadi, a.AyahTextPdms, a.AyahTextPlain,
+              a.ParahNumber, a.Ruku, a.Sajda,
+              t."${c1}" AS T1Text, t."${c2}" AS T2Text,
+              t.Maududi AS UrduAudioText, t.SaheehInternational AS EnglishAudioText
+       FROM ayah a
+       LEFT JOIN translations t ON t.SurahNumber = a.SurahNumber AND t.AyahNumber = a.AyahNumber
+       WHERE a.SurahNumber = ?
+       ORDER BY a.AyahNumber ASC`,
+      [surahNumber]
+    ),
+    getHindiSurahMap(surahNumber),
+    getTafseerLibDbOptional(),
+  ]);
 
-  const linkRows = await db.getAllAsync<{
-    ayah_number: number;
-    book_table: string;
-    hadith_number: number;
-    match_source: string;
-    confidence_score: number;
-    evidence: string | null;
-  }>(
-    `SELECT ayah_number, book_table, hadith_number, match_source, confidence_score, evidence
-     FROM ayah_hadith_links
-     WHERE surah_number = ?
-     ORDER BY confidence_score DESC, book_table, hadith_number`,
-    [surahNumber]
-  );
-
+  const tfByAyah = new Map<number, string | null>();
   const byAyah = new Map<number, AyahHadithLink[]>();
-  for (const lr of linkRows) {
-    const bmeta = HADITH_BOOK_MAP[lr.book_table];
-    const list = byAyah.get(lr.ayah_number) ?? [];
-    list.push({
-      book_table: lr.book_table,
-      book_name: bmeta?.name ?? lr.book_table,
-      book_urdu: bmeta?.urdu ?? "",
-      hadith_number: lr.hadith_number,
-      match_source: lr.match_source,
-      confidence_score: lr.confidence_score,
-      evidence: lr.evidence,
-    });
-    byAyah.set(lr.ayah_number, list);
-  }
-
   const tfMeta = TAFSEERS.find((x) => x.table === tf);
   let intros: { Heading: string; Text: string }[] = [];
-  if (tfMeta?.introTable) {
-    intros = await db.getAllAsync<{ Heading: string; Text: string }>(
-      `SELECT Heading, Text FROM "${tfMeta.introTable}" WHERE SurahNumber = ? ORDER BY Id`,
-      [surahNumber]
-    );
+
+  if (tlDb) {
+    const [tfRows, linkRows, introRows] = await Promise.all([
+      tlDb.getAllAsync<{ AyahNumber: number; Tafseer: string | null }>(
+        `SELECT AyahNumber, Tafseer FROM "${tf}" WHERE SurahNumber = ?`,
+        [surahNumber]
+      ),
+      tlDb.getAllAsync<{
+        ayah_number: number;
+        book_table: string;
+        hadith_number: number;
+        match_source: string;
+        confidence_score: number;
+        evidence: string | null;
+      }>(
+        `SELECT ayah_number, book_table, hadith_number, match_source, confidence_score, evidence
+         FROM ayah_hadith_links
+         WHERE surah_number = ?
+         ORDER BY confidence_score DESC, book_table, hadith_number`,
+        [surahNumber]
+      ),
+      tfMeta?.introTable
+        ? tlDb.getAllAsync<{ Heading: string; Text: string }>(
+          `SELECT Heading, Text FROM "${tfMeta.introTable}" WHERE SurahNumber = ? ORDER BY Id`,
+          [surahNumber]
+        )
+        : Promise.resolve([]),
+    ]);
+
+    for (const tr of tfRows) tfByAyah.set(tr.AyahNumber, tr.Tafseer);
+    for (const lr of linkRows) {
+      const bmeta = HADITH_BOOK_MAP[lr.book_table];
+      const list = byAyah.get(lr.ayah_number) ?? [];
+      list.push({
+        book_table: lr.book_table,
+        book_name: bmeta?.name ?? lr.book_table,
+        book_urdu: bmeta?.urdu ?? "",
+        hadith_number: lr.hadith_number,
+        match_source: lr.match_source,
+        confidence_score: lr.confidence_score,
+        evidence: lr.evidence,
+      });
+      byAyah.set(lr.ayah_number, list);
+    }
+    intros = introRows;
   }
 
   return {
-    ayahs: rows.map((r) => ({ ...r, hadithLinks: byAyah.get(r.AyahNumber) ?? [] })),
+    ayahs: rows.map((r) => {
+      const hi = hindiMap.get(r.AyahNumber);
+      const t1Resolved =
+        trans1Col === "HindiNadwi"
+          ? hi?.HindiNadwi ?? r.T1Text
+          : trans1Col === "HindiFarooq"
+            ? hi?.HindiFarooq ?? r.T1Text
+            : r.T1Text;
+      const t2Resolved =
+        trans2Col === "HindiNadwi"
+          ? hi?.HindiNadwi ?? r.T2Text
+          : trans2Col === "HindiFarooq"
+            ? hi?.HindiFarooq ?? r.T2Text
+            : r.T2Text;
+      return {
+        ...r,
+        TafseerText: tfByAyah.get(r.AyahNumber) ?? null,
+        T1Text: t1Resolved,
+        T2Text: t2Resolved,
+        HindiAudioText: hi?.HindiNadwi ?? hi?.HindiFarooq ?? null,
+        hadithLinks: byAyah.get(r.AyahNumber) ?? [],
+      };
+    }),
     intros,
   };
 }
@@ -832,49 +1037,60 @@ export async function getAyahDeepDetail(
   );
   if (!surah || !ayah) return null;
 
-  const translations =
-    (await db.getFirstAsync<Record<string, string | null>>(
+  const [translationsRow, hindiRow] = await Promise.all([
+    db.getFirstAsync<Record<string, string | null>>(
       "SELECT * FROM translations WHERE SurahNumber = ? AND AyahNumber = ?",
       [surahNumber, ayahNumber]
-    )) ?? {};
+    ),
+    getHindiAyah(surahNumber, ayahNumber),
+  ]);
+  const translations: Record<string, string | null> = {
+    ...(translationsRow ?? {}),
+    ...(hindiRow ? { HindiNadwi: hindiRow.HindiNadwi, HindiFarooq: hindiRow.HindiFarooq } : {}),
+  };
 
   const words = await db.getAllAsync<{ Word: number; Arabic: string; English: string }>(
     "SELECT Word, Arabic, English FROM words WHERE SurahNumber = ? AND AyahNumber = ? ORDER BY Word",
     [surahNumber, ayahNumber]
   );
 
+  const tlDb = await getTafseerLibDbOptional();
   const tafsirs: AyahDeepDetail["tafsirs"] = [];
-  for (const tf of TAFSEERS) {
-    const r = await db.getFirstAsync<{ Translation: string | null; Tafseer: string | null }>(
-      `SELECT Translation, Tafseer FROM "${tf.table}" WHERE SurahNumber = ? AND AyahNumber = ?`,
-      [surahNumber, ayahNumber]
-    );
-    if (r) {
-      tafsirs.push({
-        table: tf.table,
-        name: tf.name,
-        urdu: tf.urdu,
-        author: tf.author,
-        lang: tf.lang,
-        translation: r.Translation,
-        tafseer: r.Tafseer,
-      });
+  if (tlDb) {
+    for (const tf of TAFSEERS) {
+      const r = await tlDb.getFirstAsync<{ Translation: string | null; Tafseer: string | null }>(
+        `SELECT Translation, Tafseer FROM "${tf.table}" WHERE SurahNumber = ? AND AyahNumber = ?`,
+        [surahNumber, ayahNumber]
+      );
+      if (r) {
+        tafsirs.push({
+          table: tf.table,
+          name: tf.name,
+          urdu: tf.urdu,
+          author: tf.author,
+          lang: tf.lang,
+          translation: r.Translation,
+          tafseer: r.Tafseer,
+        });
+      }
     }
   }
 
-  const linkRows = await db.getAllAsync<{
-    book_table: string;
-    hadith_number: number;
-    match_source: string;
-    confidence_score: number;
-    evidence: string | null;
-  }>(
-    `SELECT book_table, hadith_number, match_source, confidence_score, evidence
-     FROM ayah_hadith_links
-     WHERE surah_number = ? AND ayah_number = ?
-     ORDER BY confidence_score DESC, book_table, hadith_number`,
-    [surahNumber, ayahNumber]
-  );
+  const linkRows = tlDb
+    ? await tlDb.getAllAsync<{
+      book_table: string;
+      hadith_number: number;
+      match_source: string;
+      confidence_score: number;
+      evidence: string | null;
+    }>(
+      `SELECT book_table, hadith_number, match_source, confidence_score, evidence
+         FROM ayah_hadith_links
+         WHERE surah_number = ? AND ayah_number = ?
+         ORDER BY confidence_score DESC, book_table, hadith_number`,
+      [surahNumber, ayahNumber]
+    )
+    : [];
 
   const hadiths: AttachedHadithFull[] = [];
   for (const lr of linkRows) {
@@ -890,8 +1106,8 @@ export async function getAyahDeepDetail(
         Chapter: null,
         Sanad: null,
         Arabic: null,
-        Urdu: "Hadith text background me sync ho raha hai...",
-        English: null,
+        Urdu: null,
+        English: `Hadith text requires downloading "${neededShard === "hadith1" ? "Hadith Part 1 (Bukhari–Silsila)" : "Hadith Part 2 (Ahmad–Kanz)"}" in Home → Settings → Offline Data Packs.`,
         book_name: bmeta.name,
         book_urdu: bmeta.urdu,
         BookTable: bmeta.table,
@@ -1072,7 +1288,7 @@ export async function resolveLibraryTarget(
   kind: "seerah" | "fiqh" | ExtraBookKey,
   itemId: number
 ): Promise<{ kind: "seerah" | "fiqh" | ExtraBookKey; subBook: string | null; chapterKey: string; itemId: number } | null> {
-  const db = await getDatabase();
+  const db = await getTafseerLibDb();
   if (kind === "seerah") {
     const row = await db.getFirstAsync<{ Id: number; Book: string }>(
       "SELECT Id, Book FROM seerahcontent WHERE Id = ? LIMIT 1",
@@ -1142,11 +1358,11 @@ export async function getDuas(book: string | null, query = ""): Promise<DuaRow[]
 }
 
 export async function getSeerahBooks(): Promise<{ Id: number; Name: string }[]> {
-  const db = await getDatabase();
+  const db = await getTafseerLibDb();
   return db.getAllAsync<{ Id: number; Name: string }>("SELECT Id, Name FROM seerahbooks ORDER BY Id");
 }
 
-export type LibraryAllKind = "seerah" | "fiqh" | "usool" | "sharh" | "rijal" | ExtraBookKey;
+export type LibraryAllKind = "seerah" | "fiqh" | "usool" | "sharh" | "rijal" | "istilahat" | ExtraBookKey;
 
 const RIJAL_GRADE_LABELS: Record<string, string> = {
   companion: "صحابي (Companions)",
@@ -1207,6 +1423,16 @@ export async function getLibraryChapters(
     return rows.map((r) => ({ key: r.book_table, title: r.source_name, subTitle: r.book_table, count: r.cnt }));
   }
 
+  if (kind === "istilahat") {
+    const chaps = await getIstilahatChapters(q);
+    return chaps.map((c, idx) => ({
+      key: c.category,
+      title: c.category,
+      count: c.count,
+      firstId: idx + 1,
+    }));
+  }
+
   if (kind === "rijal") {
     const rdb = await getRijalDb();
     const rows = await rdb.getAllAsync<{ grade_en: string; cnt: number }>(
@@ -1223,7 +1449,7 @@ export async function getLibraryChapters(
       .filter((r) => !q || r.title.toLowerCase().includes(q.toLowerCase()));
   }
 
-  const db = await getDatabase();
+  const db = await getTafseerLibDb();
 
   if (kind === "seerah") {
     if (!subBook) {
@@ -1360,6 +1586,20 @@ export async function getLibraryItems(
     };
   }
 
+  if (kind === "istilahat") {
+    const res = await getIstilahatItems(chapterFilter, q, offset, limit);
+    return {
+      total: res.total,
+      items: res.items.map((it) => ({
+        Id: it.id,
+        Book: it.category,
+        Chapter: it.title,
+        Title: it.title,
+        Text: it.body,
+      })),
+    };
+  }
+
   if (kind === "rijal") {
     const rdb = await getRijalDb();
     const clauses: string[] = [];
@@ -1404,7 +1644,7 @@ export async function getLibraryItems(
     };
   }
 
-  const db = await getDatabase();
+  const db = await getTafseerLibDb();
 
   if (kind === "seerah") {
     const clauses: string[] = [];
@@ -1507,6 +1747,7 @@ export async function globalSearch(
   exact = false
 ): Promise<GlobalSearchResults> {
   const db = await getDatabase();
+  const tlDb = await getTafseerLibDbOptional();
   const q = query.trim();
   const out: GlobalSearchResults = { ayahs: [], hadiths: [], duas: [], library: [] };
   if (!q) return out;
@@ -1518,14 +1759,23 @@ export async function globalSearch(
     const row = await db.getFirstAsync<GlobalSearchResults["ayahs"][0]>(
       `SELECT a.SurahNumber, a.AyahNumber, s.NameEnglish, s.NameArabic, a.AyahTextQalam,
               COALESCE(t.SaheehInternational, t.Maududi) AS Translation,
-              (SELECT COUNT(*) FROM ayah_hadith_links l WHERE l.surah_number = a.SurahNumber AND l.ayah_number = a.AyahNumber) AS HadithCount
+              0 AS HadithCount
        FROM ayah a
        LEFT JOIN surah s ON s.SurahNumber = a.SurahNumber
        LEFT JOIN translations t ON t.SurahNumber = a.SurahNumber AND t.AyahNumber = a.AyahNumber
        WHERE a.SurahNumber = ? AND a.AyahNumber = ?`,
       [s, a]
     );
-    if (row) out.ayahs.push(row);
+    if (row) {
+      if (tlDb) {
+        const hc = await tlDb.getFirstAsync<{ cnt: number }>(
+          "SELECT COUNT(*) AS cnt FROM ayah_hadith_links WHERE surah_number = ? AND ayah_number = ?",
+          [s, a]
+        );
+        row.HadithCount = hc?.cnt ?? 0;
+      }
+      out.ayahs.push(row);
+    }
     if (scope === "all") return out;
   }
 
@@ -1538,7 +1788,7 @@ export async function globalSearch(
     out.ayahs = await db.getAllAsync<GlobalSearchResults["ayahs"][0]>(
       `SELECT a.SurahNumber, a.AyahNumber, s.NameEnglish, s.NameArabic, a.AyahTextQalam,
               COALESCE(t.SaheehInternational, t.Maududi) AS Translation,
-              (SELECT COUNT(*) FROM ayah_hadith_links l WHERE l.surah_number = a.SurahNumber AND l.ayah_number = a.AyahNumber) AS HadithCount
+              0 AS HadithCount
        FROM ayah a
        LEFT JOIN surah s ON s.SurahNumber = a.SurahNumber
        LEFT JOIN translations t ON t.SurahNumber = a.SurahNumber AND t.AyahNumber = a.AyahNumber
@@ -1587,19 +1837,22 @@ export async function globalSearch(
   }
 
   if (scope === "all" || scope === "books") {
-    const swSeerah = buildSearchWhere(["Book", "Chapter", "Text"], q, exact);
-    const seerahHits = await db.getAllAsync<LibraryItemRow>(
-      `SELECT Id, Book, Chapter, Text FROM seerahcontent WHERE ${swSeerah.where} LIMIT 8`,
-      swSeerah.params
-    );
-    out.library.push(...seerahHits.map((x) => ({ ...x, Source: "Seerah" })));
+    const bookDb = scope === "books" ? await getTafseerLibDb() : tlDb;
+    if (bookDb) {
+      const swSeerah = buildSearchWhere(["Book", "Chapter", "Text"], q, exact);
+      const seerahHits = await bookDb.getAllAsync<LibraryItemRow>(
+        `SELECT Id, Book, Chapter, Text FROM seerahcontent WHERE ${swSeerah.where} LIMIT 8`,
+        swSeerah.params
+      );
+      out.library.push(...seerahHits.map((x) => ({ ...x, Source: "Seerah" })));
 
-    const swFiqh = buildSearchWhere(["Chapter", "Content"], q, exact);
-    const fiqhHits = await db.getAllAsync<LibraryItemRow>(
-      `SELECT id AS Id, Chapter, Content AS Text FROM fiqh WHERE ${swFiqh.where} LIMIT 8`,
-      swFiqh.params
-    );
-    out.library.push(...fiqhHits.map((x) => ({ ...x, Source: "Fiqh" })));
+      const swFiqh = buildSearchWhere(["Chapter", "Content"], q, exact);
+      const fiqhHits = await bookDb.getAllAsync<LibraryItemRow>(
+        `SELECT id AS Id, Chapter, Content AS Text FROM fiqh WHERE ${swFiqh.where} LIMIT 8`,
+        swFiqh.params
+      );
+      out.library.push(...fiqhHits.map((x) => ({ ...x, Source: "Fiqh" })));
+    }
   }
 
   return out;
@@ -1657,12 +1910,12 @@ export async function searchHadiths(opts: HadithSearchOptions): Promise<HadithRo
         field === "urdu"
           ? ["Urdu"]
           : field === "english"
-          ? ["English"]
-          : field === "arabic"
-          ? ["Arabic"]
-          : field === "chapter"
-          ? ["Chapter"]
-          : ["Urdu", "Chapter", "Arabic", ...(b.hasEnglish ? ["English"] : [])];
+            ? ["English"]
+            : field === "arabic"
+              ? ["Arabic"]
+              : field === "chapter"
+                ? ["Chapter"]
+                : ["Urdu", "Chapter", "Arabic", ...(b.hasEnglish ? ["English"] : [])];
       const sw = buildSearchWhere(cols, q, exact);
       sqlWhere = sw.where;
       params = sw.params;
@@ -1731,7 +1984,7 @@ export async function searchQuran(opts: QuranSearchOptions): Promise<QuranSearch
     const row = await db.getFirstAsync<QuranSearchHit>(
       `SELECT a.SurahNumber, a.AyahNumber, s.NameEnglish, s.NameArabic, a.AyahTextQalam,
               COALESCE(t."${transCol}", t.SaheehInternational) AS MatchedText,
-              (SELECT COUNT(*) FROM ayah_hadith_links l WHERE l.surah_number = a.SurahNumber AND l.ayah_number = a.AyahNumber) AS HadithCount,
+              0 AS HadithCount,
               'Reference Jump' AS SourceLabel
        FROM ayah a
        LEFT JOIN surah s ON s.SurahNumber = a.SurahNumber
@@ -1749,7 +2002,7 @@ export async function searchQuran(opts: QuranSearchOptions): Promise<QuranSearch
     const row = await db.getFirstAsync<QuranSearchHit>(
       `SELECT a.SurahNumber, a.AyahNumber, s.NameEnglish, s.NameArabic, a.AyahTextQalam,
               COALESCE(t."${transCol}", t.SaheehInternational) AS MatchedText,
-              (SELECT COUNT(*) FROM ayah_hadith_links l WHERE l.surah_number = a.SurahNumber AND l.ayah_number = a.AyahNumber) AS HadithCount,
+              0 AS HadithCount,
               'Ayah #' AS SourceLabel
        FROM ayah a
        LEFT JOIN surah s ON s.SurahNumber = a.SurahNumber
@@ -1766,21 +2019,40 @@ export async function searchQuran(opts: QuranSearchOptions): Promise<QuranSearch
 
   if (source === "tafseer") {
     opts.onProgress?.(55, `Searching ${tafseerTable}...`);
+    const tlDb = await getTafseerLibDb();
+    const tfSurahClause = opts.surahNumber ? "tf.SurahNumber = ?" : "1=1";
     const sw = buildSearchWhere(["tf.Tafseer", "tf.Translation"], q, exact);
-    const rows = await db.getAllAsync<QuranSearchHit>(
-      `SELECT a.SurahNumber, a.AyahNumber, s.NameEnglish, s.NameArabic, a.AyahTextQalam,
-              tf.Tafseer AS MatchedText,
-              (SELECT COUNT(*) FROM ayah_hadith_links l WHERE l.surah_number = a.SurahNumber AND l.ayah_number = a.AyahNumber) AS HadithCount,
-              'Tafseer' AS SourceLabel
+    const tfHits = await tlDb.getAllAsync<{ SurahNumber: number; AyahNumber: number; MatchedText: string }>(
+      `SELECT tf.SurahNumber, tf.AyahNumber, tf.Tafseer AS MatchedText
        FROM "${tafseerTable}" tf
-       JOIN ayah a ON a.SurahNumber = tf.SurahNumber AND a.AyahNumber = tf.AyahNumber
-       LEFT JOIN surah s ON s.SurahNumber = a.SurahNumber
-       WHERE ${surahClause} AND ${sw.where}
-       ORDER BY a.SurahNumber, a.AyahNumber LIMIT ?`,
+       WHERE ${tfSurahClause} AND ${sw.where}
+       ORDER BY tf.SurahNumber, tf.AyahNumber LIMIT ?`,
       [...surahArg, ...sw.params, limit]
     );
+    const results: QuranSearchHit[] = [];
+    for (const th of tfHits) {
+      const meta = await db.getFirstAsync<{ NameEnglish: string; NameArabic: string; AyahTextQalam: string }>(
+        `SELECT s.NameEnglish, s.NameArabic, a.AyahTextQalam
+         FROM ayah a
+         LEFT JOIN surah s ON s.SurahNumber = a.SurahNumber
+         WHERE a.SurahNumber = ? AND a.AyahNumber = ?`,
+        [th.SurahNumber, th.AyahNumber]
+      );
+      if (meta) {
+        results.push({
+          SurahNumber: th.SurahNumber,
+          AyahNumber: th.AyahNumber,
+          NameEnglish: meta.NameEnglish,
+          NameArabic: meta.NameArabic,
+          AyahTextQalam: meta.AyahTextQalam,
+          MatchedText: th.MatchedText,
+          HadithCount: 0,
+          SourceLabel: "Tafseer",
+        });
+      }
+    }
     opts.onProgress?.(100, "Done");
-    return rows;
+    return results;
   }
 
   opts.onProgress?.(60, source === "arabic" ? "Searching Quran Arabic..." : "Searching Ayahs & Translations...");
@@ -1788,14 +2060,14 @@ export async function searchQuran(opts: QuranSearchOptions): Promise<QuranSearch
     source === "arabic"
       ? ["a.AyahTextPlain", "a.AyahTextQalam"]
       : source === "translation"
-      ? [`t."${transCol}"`]
-      : ["a.AyahTextPlain", `t."${transCol}"`, "t.Maududi", "t.Jalandhary", "t.SaheehInternational"];
+        ? [`t."${transCol}"`]
+        : ["a.AyahTextPlain", `t."${transCol}"`, "t.Maududi", "t.Jalandhary", "t.SaheehInternational"];
 
   const sw = buildSearchWhere(cols, q, exact);
   const rows = await db.getAllAsync<QuranSearchHit>(
     `SELECT a.SurahNumber, a.AyahNumber, s.NameEnglish, s.NameArabic, a.AyahTextQalam,
             COALESCE(t."${transCol}", t.SaheehInternational) AS MatchedText,
-            (SELECT COUNT(*) FROM ayah_hadith_links l WHERE l.surah_number = a.SurahNumber AND l.ayah_number = a.AyahNumber) AS HadithCount,
+            0 AS HadithCount,
             '${source === "arabic" ? "Arabic" : "Quran"}' AS SourceLabel
      FROM ayah a
      LEFT JOIN surah s ON s.SurahNumber = a.SurahNumber
@@ -2136,12 +2408,64 @@ export async function getQuranHadithCoverageStats(): Promise<{
 }> {
   const db = await getDatabase();
   const aRow = await db.getFirstAsync<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM ayah");
-  const lRow = await db.getFirstAsync<{ linked: number; total: number }>(
-    "SELECT COUNT(DISTINCT surah_number * 1000 + ayah_number) AS linked, COUNT(*) AS total FROM ayah_hadith_links"
-  );
+  const tlDb = await getTafseerLibDbOptional();
+  const lRow = tlDb
+    ? await tlDb.getFirstAsync<{ linked: number; total: number }>(
+      "SELECT COUNT(DISTINCT surah_number * 1000 + ayah_number) AS linked, COUNT(*) AS total FROM ayah_hadith_links"
+    )
+    : null;
   return {
     totalAyahs: aRow?.cnt ?? 6236,
     linkedAyahs: lRow?.linked ?? 1314,
     totalLinks: lRow?.total ?? 5423,
   };
+}
+
+export interface UserFeedbackRow {
+  id: number;
+  category: string;
+  rating: number;
+  message: string;
+  contact: string;
+  status: string;
+  created_at: string;
+}
+
+async function ensureFeedbackTable(): Promise<SQLite.SQLiteDatabase> {
+  const db = await getDatabase();
+  await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS user_feedback_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      category TEXT NOT NULL,
+      rating INTEGER NOT NULL,
+      message TEXT NOT NULL,
+      contact TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  return db;
+}
+
+export async function saveUserFeedbackLog(
+  category: string,
+  rating: number,
+  message: string,
+  contact: string,
+  status: string
+): Promise<void> {
+  if (Platform.OS === "web") return;
+  const db = await ensureFeedbackTable();
+  await db.runAsync(
+    "INSERT INTO user_feedback_log (category, rating, message, contact, status) VALUES (?, ?, ?, ?, ?)",
+    [category, rating, message, contact, status]
+  );
+}
+
+export async function getUserFeedbackLogs(): Promise<UserFeedbackRow[]> {
+  if (Platform.OS === "web") return [];
+  const db = await ensureFeedbackTable();
+  return db.getAllAsync<UserFeedbackRow>(
+    "SELECT id, category, rating, message, contact, status, created_at FROM user_feedback_log ORDER BY id DESC LIMIT 20"
+  );
 }

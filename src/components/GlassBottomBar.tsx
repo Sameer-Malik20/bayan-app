@@ -30,6 +30,10 @@ export const GlassBottomBar: React.FC<{
   const insets = useSafeAreaInsets();
   const bottomPad = Math.max(insets.bottom, 10);
 
+  const activeBg = palette.mode === "daylight" ? palette.accent : palette.surfaceWhite;
+  const activeBorder = palette.mode === "daylight" ? palette.accentBright : palette.surfaceWhite;
+  const activeIconColor = palette.mode === "daylight" ? "#FFFFFF" : palette.surfaceInk;
+
   const barContent = (
     <View style={styles.row}>
       {TABS.map((t) => {
@@ -41,27 +45,26 @@ export const GlassBottomBar: React.FC<{
               key={t.key}
               activeOpacity={0.85}
               onPress={() => onSelect("home")}
-              style={styles.centerWrap}
+              style={styles.tabBtn}
             >
               <View
                 style={[
-                  styles.centerPill,
-                  {
-                    backgroundColor: isActive ? palette.surfaceWhite : palette.accent,
-                    borderColor: isActive ? palette.surfaceWhite : palette.glassBorder,
-                  },
+                  styles.pillBase,
+                  isActive
+                    ? { backgroundColor: activeBg, borderColor: activeBorder }
+                    : { backgroundColor: palette.accentSoft, borderColor: palette.glassBorder },
                 ]}
               >
                 <Ionicons
                   name={isActive ? "home" : "home-outline"}
-                  size={20}
-                  color={isActive ? palette.surfaceInk : "#FFFFFF"}
+                  size={19}
+                  color={isActive ? activeIconColor : palette.accent}
                 />
               </View>
               <Text
                 style={[
                   styles.label,
-                  { color: isActive ? palette.accent : palette.textMuted, marginTop: 3 },
+                  { color: isActive ? palette.accent : palette.textMuted },
                 ]}
               >
                 {t.label}
@@ -79,16 +82,16 @@ export const GlassBottomBar: React.FC<{
           >
             <View
               style={[
-                styles.tabIconWrap,
+                styles.pillBase,
                 isActive
-                  ? { backgroundColor: palette.surfaceWhite }
-                  : null,
+                  ? { backgroundColor: activeBg, borderColor: activeBorder }
+                  : { backgroundColor: "transparent", borderColor: "transparent" },
               ]}
             >
               <Ionicons
                 name={isActive ? t.activeIcon : t.icon}
                 size={19}
-                color={isActive ? palette.surfaceInk : palette.textMuted}
+                color={isActive ? activeIconColor : palette.textMuted}
               />
             </View>
             <Text style={[styles.label, { color: isActive ? palette.accent : palette.textMuted }]}>
@@ -156,24 +159,15 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: 2,
-    gap: 2,
+    gap: 3,
   },
-  tabIconWrap: {
+  pillBase: {
+    minWidth: 50,
+    height: 34,
     paddingHorizontal: 14,
-    paddingVertical: 5,
-    borderRadius: 16,
-  },
-  centerWrap: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: 2,
-  },
-  centerPill: {
-    paddingHorizontal: 16,
-    paddingVertical: 6,
-    borderRadius: 18,
+    borderRadius: 999,
     borderWidth: 1,
+    overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
   },

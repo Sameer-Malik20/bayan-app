@@ -104,7 +104,15 @@ export const GlassPill: React.FC<{
         },
       ]}
     >
-      <Text style={{ color: active ? tint : palette.text, fontSize: 12, fontWeight: "700" }}>
+      <Text
+        numberOfLines={1}
+        style={{
+          color: active ? tint : palette.text,
+          fontSize: 12,
+          lineHeight: 17,
+          fontWeight: "700",
+        }}
+      >
         {label}
       </Text>
     </View>
@@ -166,11 +174,14 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   pill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    minHeight: 34,
     borderRadius: 999,
     borderWidth: 1,
     alignSelf: "flex-start",
+    alignItems: "center",
+    justifyContent: "center",
   },
   btn: {
     paddingHorizontal: 14,

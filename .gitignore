@@ -41,3 +41,6 @@ assets/db/*.db
 *.keystore
 android/
 .expo_verify_dist/
+__pycache__/
+*.pyc
+file_*.png

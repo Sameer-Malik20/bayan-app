@@ -28,6 +28,8 @@ import { subscribeUrduAudio } from "../services/urduSpeech";
 import { GlassButton, GlassCard, GlassPill } from "../components/Glass";
 import { HadithCard } from "../components/HadithCard";
 import { HighlightText } from "../components/HighlightText";
+import { getPackMissingMessage } from "../db/packErrors";
+import { MissingPackCard } from "../components/MissingPackCard";
 import { ActionableItem, ItemActionModal } from "../components/ItemActionModal";
 import { PagedReaderItem, PagedReaderModal } from "../components/PagedReaderModal";
 import { FadeSlideIn } from "../components/AnimatedViews";
@@ -39,8 +41,9 @@ export const HadithScreen: React.FC<{
   arabicFontFamily?: string;
   urduFontFamily?: string;
   registerBackHandler?: (fn: (() => boolean) | null) => void;
+  onOpenSettings?: () => void;
   jumpTarget?: { bookTable: string; chapterId: number; hadithNumber?: number; offset?: number; ts: number } | null;
-}> = ({ palette, arabicFontFamily, urduFontFamily, registerBackHandler, jumpTarget }) => {
+}> = ({ palette, arabicFontFamily, urduFontFamily, registerBackHandler, onOpenSettings, jumpTarget }) => {
   const [selectedBook, setSelectedBook] = useState<HadithBookMeta | null>(null);
   const [viewMode, setViewMode] = useState<"chapters" | "hadiths">("chapters");
   const [chapters, setChapters] = useState<HadithChapterRow[]>([]);
@@ -49,6 +52,7 @@ export const HadithScreen: React.FC<{
   const [selectedChapterTopic, setSelectedChapterTopic] = useState<string | null>(null);
   const [gradeFilter, setGradeFilter] = useState<HadithGradeFilter>("all");
   const [chaptersLoading, setChaptersLoading] = useState(false);
+  const [missingPackMsg, setMissingPackMsg] = useState<string | null>(null);
 
   // Shared Bookmark + Audio + Modal state (lifted from HadithCard for 60fps FlatList perf!)
   const [bookmarkedRefs, setBookmarkedRefs] = useState<Set<string>>(new Set());
@@ -158,10 +162,15 @@ export const HadithScreen: React.FC<{
   const loadHadiths = useCallback(
     async (book: HadithBookMeta, chId: number | null, grade: HadithGradeFilter, off: number) => {
       setLoading(true);
+      setMissingPackMsg(null);
       try {
         const res = await getHadithList(book.table, chId, grade, off, 25);
         setHadiths(res.items);
         setTotal(res.total);
+      } catch (err) {
+        setHadiths([]);
+        setTotal(0);
+        setMissingPackMsg(getPackMissingMessage(err));
       } finally {
         setLoading(false);
       }
@@ -173,6 +182,7 @@ export const HadithScreen: React.FC<{
     setSearchResults(null);
     setSearchQuery("");
     setChapterQuery("");
+    setMissingPackMsg(null);
     setSelectedBook(b);
     setSelectedChapterId(null);
     setSelectedChapterTopic(null);
@@ -182,6 +192,9 @@ export const HadithScreen: React.FC<{
     try {
       const ch = await getHadithChapters(b.table);
       setChapters(ch);
+    } catch (err) {
+      setChapters([]);
+      setMissingPackMsg(getPackMissingMessage(err));
     } finally {
       setChaptersLoading(false);
     }
@@ -190,8 +203,13 @@ export const HadithScreen: React.FC<{
   useEffect(() => {
     if (!selectedBook || viewMode !== "chapters") return;
     setChaptersLoading(true);
+    setMissingPackMsg(null);
     getHadithChapters(selectedBook.table, chapterQuery)
       .then(setChapters)
+      .catch((err) => {
+        setChapters([]);
+        setMissingPackMsg(getPackMissingMessage(err));
+      })
       .finally(() => setChaptersLoading(false));
   }, [selectedBook, viewMode, chapterQuery]);
 
@@ -205,9 +223,11 @@ export const HadithScreen: React.FC<{
     const q = searchQuery.trim();
     if (!q) {
       setSearchResults(null);
+      setMissingPackMsg(null);
       return;
     }
     setSearching(true);
+    setMissingPackMsg(null);
     try {
       const hits = await searchHadiths({
         query: q,
@@ -218,6 +238,9 @@ export const HadithScreen: React.FC<{
         limit: 60,
       });
       setSearchResults(hits);
+    } catch (err) {
+      setSearchResults([]);
+      setMissingPackMsg(getPackMissingMessage(err));
     } finally {
       setSearching(false);
     }
@@ -228,15 +251,21 @@ export const HadithScreen: React.FC<{
       const meta = HADITH_BOOK_MAP[bookTable];
       if (!meta) return;
       setSearchResults(null);
+      setMissingPackMsg(null);
       setSelectedBook(meta);
       setSelectedChapterId(chapterId);
       setSelectedChapterTopic(chapterTitle);
       setOffset(0);
       setViewMode("hadiths");
-      const ch = await getHadithChapters(meta.table);
-      setChapters(ch);
-      const found = ch.find((c) => c.Id === chapterId);
-      if (found?.Topic) setSelectedChapterTopic(found.Topic);
+      try {
+        const ch = await getHadithChapters(meta.table);
+        setChapters(ch);
+        const found = ch.find((c) => c.Id === chapterId);
+        if (found?.Topic) setSelectedChapterTopic(found.Topic);
+      } catch (err) {
+        setChapters([]);
+        setMissingPackMsg(getPackMissingMessage(err));
+      }
     },
     []
   );
@@ -466,11 +495,15 @@ export const HadithScreen: React.FC<{
               </View>
             }
             ListEmptyComponent={
-              <GlassCard palette={palette}>
-                <Text style={{ color: palette.textMuted }}>
-                  No matching Hadiths found for &quot;{searchQuery}&quot;. Try Partial mode or check spelling.
-                </Text>
-              </GlassCard>
+              missingPackMsg ? (
+                <MissingPackCard palette={palette} message={missingPackMsg} onOpenSettings={onOpenSettings} />
+              ) : (
+                <GlassCard palette={palette}>
+                  <Text style={{ color: palette.textMuted }}>
+                    No matching Hadiths found for &quot;{searchQuery}&quot;. Try Partial mode or check spelling.
+                  </Text>
+                </GlassCard>
+              )
             }
             renderItem={renderHadithRow}
           />
@@ -591,7 +624,9 @@ export const HadithScreen: React.FC<{
             windowSize={7}
             removeClippedSubviews
             ListEmptyComponent={
-              !chaptersLoading ? (
+              missingPackMsg ? (
+                <MissingPackCard palette={palette} message={missingPackMsg} onOpenSettings={onOpenSettings} />
+              ) : !chaptersLoading ? (
                 <GlassCard palette={palette}>
                   <Text style={{ color: palette.textMuted }}>No chapters matched &quot;{chapterQuery}&quot;.</Text>
                 </GlassCard>
@@ -727,7 +762,9 @@ export const HadithScreen: React.FC<{
             }, 220);
           }}
           ListEmptyComponent={
-            !loading ? (
+            missingPackMsg ? (
+              <MissingPackCard palette={palette} message={missingPackMsg} onOpenSettings={onOpenSettings} />
+            ) : !loading ? (
               <GlassCard palette={palette}>
                 <Text style={{ color: palette.textMuted }}>No Hadiths matched your filter.</Text>
               </GlassCard>

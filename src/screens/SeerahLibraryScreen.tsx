@@ -28,14 +28,23 @@ import { HighlightText } from "../components/HighlightText";
 import { ActionableItem, ItemActionModal } from "../components/ItemActionModal";
 import { PagedReaderItem, PagedReaderModal } from "../components/PagedReaderModal";
 import { BookmarkPopView, FadeSlideIn } from "../components/AnimatedViews";
+import { AyahDetailSection } from "../components/AyahDetailModal";
+import { ScienceExplorerView } from "./ScienceExplorerView";
+import { QaIslamView } from "./QaIslamView";
+import { OfflineTranslateBox } from "../components/OfflineTranslatePanel";
+import { MissingPackCard } from "../components/MissingPackCard";
+import { getPackMissingMessage } from "../db/packErrors";
+import { useResponsive } from "../utils/responsive";
 
-export type LibraryKind = LibraryAllKind;
+export type LibraryKind = LibraryAllKind | "science" | "qa";
 
 export const SeerahLibraryScreen: React.FC<{
   palette: ThemePalette;
   arabicFontFamily?: string;
   urduFontFamily?: string;
   initialKind?: LibraryKind;
+  onOpenAyah?: (surah: number, ayah: number, initialSection?: AyahDetailSection) => void;
+  onOpenSettings?: () => void;
   registerBackHandler?: (fn: (() => boolean) | null) => void;
   jumpTarget?: {
     kind: LibraryKind;
@@ -43,7 +52,8 @@ export const SeerahLibraryScreen: React.FC<{
     chapterKey: string;
     ts: number;
   } | null;
-}> = ({ palette, arabicFontFamily, urduFontFamily, initialKind = "seerah", registerBackHandler, jumpTarget }) => {
+}> = ({ palette, arabicFontFamily, urduFontFamily, initialKind = "seerah", onOpenAyah, onOpenSettings, registerBackHandler, jumpTarget }) => {
+  const resp = useResponsive();
   const [kind, setKind] = useState<LibraryKind>(initialKind);
   const [selectedBook, setSelectedBook] = useState<string | null>(null);
   const [selectedChapter, setSelectedChapter] = useState<string | null>(null);
@@ -54,10 +64,12 @@ export const SeerahLibraryScreen: React.FC<{
   const [queryDraft, setQueryDraft] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
   const [loading, setLoading] = useState(false);
+  const [missingPackMsg, setMissingPackMsg] = useState<string | null>(null);
   const [toast, setToast] = useState("");
   const [actionItem, setActionItem] = useState<ActionableItem | null>(null);
   const [readerIndex, setReaderIndex] = useState<number | null>(null);
   const [bookmarkedRefs, setBookmarkedRefs] = useState<Set<string>>(new Set());
+  const [translateRefKey, setTranslateRefKey] = useState<string | null>(null);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -120,21 +132,31 @@ export const SeerahLibraryScreen: React.FC<{
     return () => registerBackHandler(null);
   }, [registerBackHandler, activeQuery, selectedChapter, selectedBook, kind]);
 
-  const showingItems = Boolean(activeQuery.trim()) || selectedChapter !== null;
+  const isCustomKind = kind === "science" || kind === "qa";
+  const showingItems = !isCustomKind && (Boolean(activeQuery.trim()) || selectedChapter !== null);
 
   const hasSubBooks = kind === "seerah" || kind === "usool";
 
   useEffect(() => {
-    if (showingItems) return;
+    if (isCustomKind || showingItems) return;
     setLoading(true);
+    setMissingPackMsg(null);
     getLibraryChapters(kind, hasSubBooks ? selectedBook : null, queryDraft)
-      .then(setChapters)
+      .then((res) => {
+        setMissingPackMsg(null);
+        setChapters(res);
+      })
+      .catch((err) => {
+        setChapters([]);
+        setMissingPackMsg(getPackMissingMessage(err));
+      })
       .finally(() => setLoading(false));
-  }, [kind, hasSubBooks, selectedBook, showingItems, queryDraft]);
+  }, [kind, isCustomKind, hasSubBooks, selectedBook, showingItems, queryDraft]);
 
   useEffect(() => {
-    if (!showingItems) return;
+    if (isCustomKind || !showingItems) return;
     setLoading(true);
+    setMissingPackMsg(null);
     getLibraryItems(
       kind,
       hasSubBooks ? selectedBook : null,
@@ -144,13 +166,22 @@ export const SeerahLibraryScreen: React.FC<{
       activeQuery
     )
       .then((res) => {
+        setMissingPackMsg(null);
         setItems(res.items);
         setTotal(res.total);
       })
+      .catch((err) => {
+        setItems([]);
+        setTotal(0);
+        setMissingPackMsg(getPackMissingMessage(err));
+      })
       .finally(() => setLoading(false));
-  }, [showingItems, kind, hasSubBooks, selectedBook, selectedChapter, offset, activeQuery]);
+  }, [isCustomKind, showingItems, kind, hasSubBooks, selectedBook, selectedChapter, offset, activeQuery]);
 
   const tabs: { key: LibraryKind; label: string }[] = [
+    { key: "science", label: "Quran & Science (287)" },
+    { key: "qa", label: "Non-Muslim Q&A (2,810)" },
+    { key: "istilahat", label: "اصطلاحاتِ حدیث (186)" },
     { key: "seerah", label: "Seerah (34 Books)" },
     { key: "usool", label: "Usool-e-Hadith (2 Books)" },
     { key: "sharh", label: "Hadith Sharh (7 Books)" },
@@ -177,7 +208,7 @@ export const SeerahLibraryScreen: React.FC<{
           title: cleanTitle || cleanBook,
           urdu: cleanBody,
           actionable: {
-            itemType: kind,
+            itemType: kind === "science" || kind === "qa" ? "deeniyat" : kind,
             refKey,
             title: cleanTitle || cleanBook,
             subtitle: cleanBook,
@@ -209,25 +240,31 @@ export const SeerahLibraryScreen: React.FC<{
   const canGoBack = Boolean(activeQuery.trim()) || selectedChapter !== null || selectedBook !== null;
 
   const headingSub =
-    kind === "seerah"
-      ? selectedBook
-        ? selectedChapter
-          ? `${selectedBook} · Reading Chapter`
-          : `${selectedBook} · Chapters`
-        : "34 Seerah Books · Tap any book for chapters"
-      : kind === "usool"
-        ? selectedBook
-          ? selectedChapter
-            ? `${selectedBook} · Reading Chapter`
-            : `${selectedBook} · Chapters`
-          : "Muqaddimah Ibn al-Salah & Nukhbat al-Fikar"
-        : kind === "sharh"
-          ? "7 Classical Hadith Sharh Commentaries (15,611 entries)"
-          : kind === "rijal"
-            ? "115,735 Narrator Profiles · Browse by grade or search name"
-            : kind === "fiqh"
-              ? "300 Fiqh Chapters · Tap any topic to read"
-              : `${EXTRA_BOOKS[kind].name} — ${EXTRA_BOOKS[kind].author}`;
+    kind === "science"
+      ? "287 Quran & Science Proofs · 16 Disciplines · Verse-Linked"
+      : kind === "qa"
+        ? "2,810 Q&As · Non-Muslim + Islamic Faith · Voice & Text Search"
+        : kind === "istilahat"
+          ? "اردو اصطلاحاتِ حدیث و علوم الحدیث — IslamicUrduBooks"
+          : kind === "seerah"
+            ? selectedBook
+              ? selectedChapter
+                ? `${selectedBook} · Reading Chapter`
+                : `${selectedBook} · Chapters`
+              : "34 Seerah Books · Tap any book for chapters"
+            : kind === "usool"
+              ? selectedBook
+                ? selectedChapter
+                  ? `${selectedBook} · Reading Chapter`
+                  : `${selectedBook} · Chapters`
+                : "Muqaddimah Ibn al-Salah & Nukhbat al-Fikar"
+              : kind === "sharh"
+                ? "7 Classical Hadith Sharh Commentaries (15,611 entries)"
+                : kind === "rijal"
+                  ? "115,735 Narrator Profiles · Browse by grade or search name"
+                  : kind === "fiqh"
+                    ? "300 Fiqh Chapters · Tap any topic to read"
+                    : `${EXTRA_BOOKS[kind].name} — ${EXTRA_BOOKS[kind].author}`;
 
   return (
     <View style={styles.container}>
@@ -249,28 +286,32 @@ export const SeerahLibraryScreen: React.FC<{
           {toast ? <Text style={{ color: palette.accent, fontWeight: "700", fontSize: 12 }}>{toast}</Text> : null}
         </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10, flexGrow: 0 }}>
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            {tabs.map((t) => (
-              <GlassPill
-                key={t.key}
-                palette={palette}
-                label={t.label}
-                active={kind === t.key}
-                color={palette.accent}
-                onPress={() => {
-                  setKind(t.key);
-                  setSelectedBook(null);
-                  setSelectedChapter(null);
-                  setQueryDraft("");
-                  setActiveQuery("");
-                  setOffset(0);
-                }}
-              />
-            ))}
-          </View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={{ marginTop: 10, flexGrow: 0, flexShrink: 0, minHeight: 44 }}
+          contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4, paddingRight: 12 }}
+        >
+          {tabs.map((t) => (
+            <GlassPill
+              key={t.key}
+              palette={palette}
+              label={t.label}
+              active={kind === t.key}
+              color={palette.accent}
+              onPress={() => {
+                setKind(t.key);
+                setSelectedBook(null);
+                setSelectedChapter(null);
+                setQueryDraft("");
+                setActiveQuery("");
+                setOffset(0);
+              }}
+            />
+          ))}
         </ScrollView>
 
+        {!isCustomKind ? (
         <GlassCard palette={palette} rounded="pill" style={{ marginTop: 10 }}>
           <View style={styles.searchBox}>
             <Ionicons name="search" size={16} color={palette.cyan} />
@@ -313,20 +354,41 @@ export const SeerahLibraryScreen: React.FC<{
             />
           </View>
         </GlassCard>
+        ) : null}
       </View>
 
-      {!showingItems ? (
+      {kind === "science" ? (
+        <ScienceExplorerView
+          palette={palette}
+          urduFontFamily={urduFontFamily}
+          embedded
+          onOpenAyah={(s, a) => onOpenAyah?.(s, a, "science")}
+          onOpenSettings={onOpenSettings}
+        />
+      ) : kind === "qa" ? (
+        <QaIslamView
+          palette={palette}
+          urduFontFamily={urduFontFamily}
+          embedded
+          onOpenAyah={(s, a) => onOpenAyah?.(s, a)}
+          onOpenLibraryKind={(lk) => setKind(lk)}
+          onOpenScience={() => setKind("science")}
+          onOpenSettings={onOpenSettings}
+        />
+      ) : !showingItems ? (
         <FadeSlideIn triggerKey={`lib-ch-${kind}-${selectedBook ?? "root"}`} style={{ flex: 1 }}>
           <FlatList
             data={chapters}
             keyExtractor={(c, idx) => `${kind}-${c.key}-${idx}`}
-            contentContainerStyle={styles.listPad}
+            contentContainerStyle={[styles.listPad, { maxWidth: resp.maxContentWidth, width: "100%", alignSelf: "center" }]}
             initialNumToRender={12}
             maxToRenderPerBatch={10}
             windowSize={7}
             removeClippedSubviews
             ListEmptyComponent={
-              !loading ? (
+              missingPackMsg ? (
+                <MissingPackCard palette={palette} message={missingPackMsg} onOpenSettings={onOpenSettings} />
+              ) : !loading ? (
                 <GlassCard palette={palette}>
                   <Text style={{ color: palette.textMuted }}>No books or chapters matched.</Text>
                 </GlassCard>
@@ -383,14 +445,16 @@ export const SeerahLibraryScreen: React.FC<{
           <FlatList
             data={items}
             keyExtractor={(item) => `${kind}-${item.Id}`}
-            contentContainerStyle={styles.listPad}
+            contentContainerStyle={[styles.listPad, { maxWidth: resp.maxContentWidth, width: "100%", alignSelf: "center" }]}
             initialNumToRender={5}
             maxToRenderPerBatch={3}
             updateCellsBatchingPeriod={100}
             windowSize={4}
             removeClippedSubviews
             ListEmptyComponent={
-              !loading ? (
+              missingPackMsg ? (
+                <MissingPackCard palette={palette} message={missingPackMsg} onOpenSettings={onOpenSettings} />
+              ) : !loading ? (
                 <GlassCard palette={palette}>
                   <Text style={{ color: palette.textMuted }}>No entries matched your search.</Text>
                 </GlassCard>
@@ -412,6 +476,18 @@ export const SeerahLibraryScreen: React.FC<{
                     <View style={styles.cardTop}>
                       <GlassPill palette={palette} label={cleanBook} active color={palette.gold} />
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        {cleanBody ? (
+                          <TouchableOpacity
+                            onPress={() => setTranslateRefKey((prev) => (prev === refKey ? null : refKey))}
+                            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                          >
+                            <Ionicons
+                              name="language-outline"
+                              size={18}
+                              color={translateRefKey === refKey ? palette.accent : palette.gold}
+                            />
+                          </TouchableOpacity>
+                        ) : null}
                         {speechBody ? (
                           <TouchableOpacity
                             onPress={() =>
@@ -458,6 +534,16 @@ export const SeerahLibraryScreen: React.FC<{
                       query={activeQuery}
                       palette={palette}
                       style={[styles.bodyUr, { color: palette.text, fontFamily: urduFontFamily }]}
+                    />
+                    <OfflineTranslateBox
+                      open={translateRefKey === refKey}
+                      sourceText={cleanBody}
+                      sourceLang={kind === "sharh" || kind === "usool" || kind === "rijal" ? "ar" : undefined}
+                      audioKey={`lib-tr-${refKey}`}
+                      audioTitle={cleanTitle || cleanBook}
+                      palette={palette}
+                      urduFontFamily={urduFontFamily}
+                      onClose={() => setTranslateRefKey(null)}
                     />
                   </GlassCard>
                 </TouchableOpacity>

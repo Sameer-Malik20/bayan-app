@@ -17,6 +17,7 @@ import { HadithRow } from "../db/database";
 import { formatRijalGrade, getHadithInsightsAsync, HadithInsights } from "../services/hadithInsightService";
 import { GlassBackground, GlassButton, GlassCard, GlassPill } from "./Glass";
 import { ActionableItem, ItemActionModal } from "./ItemActionModal";
+import { OfflineTranslateBox } from "./OfflineTranslatePanel";
 
 const { width: SCREEN_W } = Dimensions.get("window");
 
@@ -50,6 +51,7 @@ const ReaderPageBody: React.FC<{
   });
   const [expandedTab, setExpandedTab] = useState<"raavis" | "usool" | "sharh" | null>(null);
   const [expandedDetailKey, setExpandedDetailKey] = useState<string | null>(null);
+  const [translateTarget, setTranslateTarget] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -81,6 +83,16 @@ const ReaderPageBody: React.FC<{
       <TouchableOpacity activeOpacity={0.92} onPress={() => onTapContent(item)}>
         <GlassCard palette={palette}>
           <View style={styles.metaHeader}>
+            <TouchableOpacity
+              onPress={() => setTranslateTarget((prev) => (prev === "main" ? null : "main"))}
+              style={{ padding: 4 }}
+            >
+              <Ionicons
+                name="language-outline"
+                size={19}
+                color={translateTarget === "main" ? palette.accent : palette.gold}
+              />
+            </TouchableOpacity>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, justifyContent: "flex-end", flex: 1 }}>
               {effectiveGrade ? (
                 <GlassPill palette={palette} label={`حکم: ${effectiveGrade}`} active color={gradeColor} />
@@ -118,6 +130,16 @@ const ReaderPageBody: React.FC<{
               {item.english}
             </Text>
           ) : null}
+
+          <OfflineTranslateBox
+            open={translateTarget === "main"}
+            sourceText={item.arabic || item.urdu || item.english || ""}
+            audioKey={`reader-tr-${item.key}`}
+            audioTitle={item.title || item.badgeLabel}
+            palette={palette}
+            urduFontFamily={urduFontFamily}
+            onClose={() => setTranslateTarget(null)}
+          />
 
           <Text style={{ color: palette.textMuted, fontSize: 10, textAlign: "center", marginTop: 10, opacity: 0.7 }}>
             Tap text for Copy · Share · Notes · Collections · Audio
@@ -224,16 +246,41 @@ const ReaderPageBody: React.FC<{
                         <Text style={{ color: palette.text, fontSize: 12, textAlign: "right", fontFamily: urduFontFamily }}>
                           {us.detail}
                         </Text>
-                        {us.books.map((bk) => (
-                          <View key={`${us.key}-${bk.bookName}`} style={{ paddingTop: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.glassBorder }}>
-                            <Text style={{ color: palette.violet, fontSize: 11, fontWeight: "700", textAlign: "right" }}>
-                              {bk.bookName} · {bk.sectionTitle}
-                            </Text>
+                        {us.books.map((bk) => {
+                          const bkKey = `usool-${us.key}-${bk.bookName}`;
+                          return (
+                          <View key={bkKey} style={{ paddingTop: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.glassBorder }}>
+                            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                              <TouchableOpacity
+                                onPress={() => setTranslateTarget((prev) => (prev === bkKey ? null : bkKey))}
+                                style={{ padding: 2 }}
+                              >
+                                <Ionicons
+                                  name="language-outline"
+                                  size={16}
+                                  color={translateTarget === bkKey ? palette.accent : palette.gold}
+                                />
+                              </TouchableOpacity>
+                              <Text style={{ color: palette.violet, fontSize: 11, fontWeight: "700", textAlign: "right", flex: 1 }}>
+                                {bk.bookName} · {bk.sectionTitle}
+                              </Text>
+                            </View>
                             <Text selectable style={{ color: palette.text, fontSize: 14, lineHeight: 24, textAlign: "right", fontFamily: arabicFontFamily, marginTop: 2 }}>
                               {bk.content}
                             </Text>
+                            <OfflineTranslateBox
+                              open={translateTarget === bkKey}
+                              sourceText={bk.content}
+                              sourceLang="ar"
+                              audioKey={`reader-${item.key}-${bkKey}`}
+                              audioTitle={bk.bookName}
+                              palette={palette}
+                              urduFontFamily={urduFontFamily}
+                              onClose={() => setTranslateTarget(null)}
+                            />
                           </View>
-                        ))}
+                          );
+                        })}
                       </View>
                     ) : null}
                   </TouchableOpacity>
@@ -244,12 +291,34 @@ const ReaderPageBody: React.FC<{
 
           {expandedTab === "sharh" && insights.sharh ? (
             <View style={{ marginTop: 10, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.glassBorder }}>
-              <Text style={{ color: palette.accent, fontSize: 12, fontWeight: "700", textAlign: "right", marginBottom: 4 }}>
-                {insights.sharh.source}
-              </Text>
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                <TouchableOpacity
+                  onPress={() => setTranslateTarget((prev) => (prev === "sharh" ? null : "sharh"))}
+                  style={{ padding: 2 }}
+                >
+                  <Ionicons
+                    name="language-outline"
+                    size={17}
+                    color={translateTarget === "sharh" ? palette.accent : palette.gold}
+                  />
+                </TouchableOpacity>
+                <Text style={{ color: palette.accent, fontSize: 12, fontWeight: "700", textAlign: "right", flex: 1 }}>
+                  {insights.sharh.source}
+                </Text>
+              </View>
               <Text selectable style={{ color: palette.text, fontSize: 15, lineHeight: 26, textAlign: "right", fontFamily: arabicFontFamily }}>
                 {insights.sharh.text}
               </Text>
+              <OfflineTranslateBox
+                open={translateTarget === "sharh"}
+                sourceText={insights.sharh.text}
+                sourceLang="ar"
+                audioKey={`reader-${item.key}-sharh`}
+                audioTitle={insights.sharh.source}
+                palette={palette}
+                urduFontFamily={urduFontFamily}
+                onClose={() => setTranslateTarget(null)}
+              />
             </View>
           ) : null}
         </GlassCard>

@@ -40,7 +40,7 @@ export interface TranslationMeta {
   col: string;
   name: string;
   urdu: string;
-  lang: "ur" | "en";
+  lang: "ur" | "en" | "hi";
 }
 
 export const TRANSLATIONS: TranslationMeta[] = [
@@ -58,6 +58,8 @@ export const TRANSLATIONS: TranslationMeta[] = [
   { col: "Jawadi", name: "Syed Zeeshan Haider Jawadi", urdu: "علامہ جوادی", lang: "ur" },
   { col: "Najafi", name: "Muhammad Hussain Najafi", urdu: "محمد حسین نجفی", lang: "ur" },
   { col: "Riffat", name: "Riffat Aijaz", urdu: "محترمہ رفعت اعجاز", lang: "ur" },
+  { col: "HindiNadwi", name: "Suhel Farooq Khan & Nadwi (HI)", urdu: "हिंदी · सुहेल फ़ारूक़ ख़ान", lang: "hi" },
+  { col: "HindiFarooq", name: "Muhammad Farooq Khan (HI)", urdu: "हिंदी · मुहम्मद फ़ारूक़ ख़ान", lang: "hi" },
   { col: "Transliteration", name: "Transliteration", urdu: "Transliteration", lang: "en" },
   { col: "MaududiEn", name: "Syed Abul Ala Maududi (EN)", urdu: "Maududi English", lang: "en" },
   { col: "TaqiEnglish", name: "Muhammad Taqi Usmani (EN)", urdu: "Taqi Usmani English", lang: "en" },

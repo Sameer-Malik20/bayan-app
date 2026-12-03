@@ -5,7 +5,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { ThemePalette } from "../theme/tokens";
 import { HadithRow, toggleUserBookmark } from "../db/database";
 import { stripHtml } from "../utils/formatters";
-import { speakUrduText } from "../services/urduSpeech";
+import { speakOfflineAudio } from "../services/urduSpeech";
 import {
   formatRijalGrade,
   getHadithInsightsAsync,
@@ -15,6 +15,7 @@ import { GlassCard, GlassPill } from "./Glass";
 import { HighlightText } from "./HighlightText";
 import { ActionableItem, ItemActionModal } from "./ItemActionModal";
 import { BookmarkPopView } from "./AnimatedViews";
+import { OfflineTranslateBox } from "./OfflineTranslatePanel";
 
 interface HadithCardProps {
   hadith: HadithRow;
@@ -45,6 +46,7 @@ const HadithCardInner: React.FC<HadithCardProps> = ({
   const [localBookmarked, setLocalBookmarked] = useState<boolean>(Boolean(isBookmarked));
   const [expandedTab, setExpandedTab] = useState<"raavis" | "usool" | "sharh" | null>(null);
   const [expandedDetailKey, setExpandedDetailKey] = useState<string | null>(null);
+  const [translateTarget, setTranslateTarget] = useState<string | null>(null);
   const [insights, setInsights] = useState<HadithInsights>({ raavis: [], usool: [], sharh: null, extraGrade: null });
   const bookmarked = isBookmarked !== undefined ? isBookmarked : localBookmarked;
 
@@ -121,11 +123,17 @@ const HadithCardInner: React.FC<HadithCardProps> = ({
 
   const handleAudio = async () => {
     const speechBody = [stripHtml(hadith.Chapter), urduClean].filter(Boolean).join("۔ ");
-    if (!speechBody) {
-      onNotify?.("No Urdu text available for audio");
+    const enBody = stripHtml(hadith.English);
+    if (!speechBody && !enBody) {
+      onNotify?.("No text available for offline audio");
       return;
     }
-    await speakUrduText(audioKey, `${bookLabel} #${hadith.HadithNumber}`, speechBody);
+    await speakOfflineAudio({
+      key: audioKey,
+      title: `${bookLabel} #${hadith.HadithNumber}`,
+      ur: speechBody,
+      en: enBody,
+    });
   };
 
   return (
@@ -156,7 +164,19 @@ const HadithCardInner: React.FC<HadithCardProps> = ({
               ) : null}
             </View>
             <View style={styles.actions}>
-              {urduClean ? (
+              {(arabicClean || urduClean || englishClean) ? (
+                <TouchableOpacity
+                  onPress={() => setTranslateTarget((prev) => (prev === "main" ? null : "main"))}
+                  style={styles.actionBtn}
+                >
+                  <Ionicons
+                    name="language-outline"
+                    size={18}
+                    color={translateTarget === "main" ? palette.accent : palette.gold}
+                  />
+                </TouchableOpacity>
+              ) : null}
+              {(urduClean || englishClean) ? (
                 <TouchableOpacity onPress={handleAudio} style={styles.actionBtn}>
                   <Ionicons
                     name={isSpeaking ? "volume-high" : "volume-high-outline"}
@@ -218,6 +238,17 @@ const HadithCardInner: React.FC<HadithCardProps> = ({
               style={[styles.english, { color: palette.textMuted }]}
             />
           ) : null}
+
+          <OfflineTranslateBox
+            open={translateTarget === "main"}
+            sourceText={arabicClean || urduClean || englishClean}
+            sourceLang={arabicClean ? "ar" : urduClean ? "ur" : "en"}
+            audioKey={`hadith-tr-${refKey}`}
+            audioTitle={`${bookLabel} #${hadith.HadithNumber}`}
+            palette={palette}
+            urduFontFamily={urduFontFamily}
+            onClose={() => setTranslateTarget(null)}
+          />
 
           {insights.raavis.length > 0 || insights.usool.length > 0 || insights.sharh ? (
             <View style={[styles.insightWrap, { borderTopColor: palette.glassBorder }]}>
@@ -332,16 +363,41 @@ const HadithCardInner: React.FC<HadithCardProps> = ({
                             <Text style={{ color: palette.text, fontSize: 12, textAlign: "right", fontFamily: urduFontFamily }}>
                               {us.detail}
                             </Text>
-                            {us.books.map((bk) => (
-                              <View key={`${us.key}-${bk.bookName}`} style={{ paddingTop: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.glassBorder }}>
-                                <Text style={{ color: palette.violet, fontSize: 11, fontWeight: "700", textAlign: "right" }}>
-                                  {bk.bookName} · {bk.sectionTitle}
-                                </Text>
+                            {us.books.map((bk) => {
+                              const bkKey = `usool-${us.key}-${bk.bookName}`;
+                              return (
+                              <View key={bkKey} style={{ paddingTop: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.glassBorder }}>
+                                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                                  <TouchableOpacity
+                                    onPress={() => setTranslateTarget((prev) => (prev === bkKey ? null : bkKey))}
+                                    style={{ padding: 2 }}
+                                  >
+                                    <Ionicons
+                                      name="language-outline"
+                                      size={16}
+                                      color={translateTarget === bkKey ? palette.accent : palette.gold}
+                                    />
+                                  </TouchableOpacity>
+                                  <Text style={{ color: palette.violet, fontSize: 11, fontWeight: "700", textAlign: "right", flex: 1 }}>
+                                    {bk.bookName} · {bk.sectionTitle}
+                                  </Text>
+                                </View>
                                 <Text selectable style={{ color: palette.text, fontSize: 14, lineHeight: 24, textAlign: "right", fontFamily: arabicFontFamily, marginTop: 2 }}>
                                   {bk.content}
                                 </Text>
+                                <OfflineTranslateBox
+                                  open={translateTarget === bkKey}
+                                  sourceText={bk.content}
+                                  sourceLang="ar"
+                                  audioKey={`${refKey}-${bkKey}`}
+                                  audioTitle={bk.bookName}
+                                  palette={palette}
+                                  urduFontFamily={urduFontFamily}
+                                  onClose={() => setTranslateTarget(null)}
+                                />
                               </View>
-                            ))}
+                              );
+                            })}
                           </View>
                         ) : null}
                       </TouchableOpacity>
@@ -351,15 +407,37 @@ const HadithCardInner: React.FC<HadithCardProps> = ({
               ) : null}
               {expandedTab === "sharh" && insights.sharh ? (
                 <View style={[styles.insightRow, { borderColor: palette.glassBorder, backgroundColor: palette.glassFill, flexDirection: "column", alignItems: "stretch", marginTop: 8 }]}>
-                  <Text style={{ color: palette.accent, fontSize: 12, fontWeight: "700", textAlign: "right", marginBottom: 4 }}>
-                    {insights.sharh.source}
-                  </Text>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                    <TouchableOpacity
+                      onPress={() => setTranslateTarget((prev) => (prev === "sharh" ? null : "sharh"))}
+                      style={{ padding: 2 }}
+                    >
+                      <Ionicons
+                        name="language-outline"
+                        size={17}
+                        color={translateTarget === "sharh" ? palette.accent : palette.gold}
+                      />
+                    </TouchableOpacity>
+                    <Text style={{ color: palette.accent, fontSize: 12, fontWeight: "700", textAlign: "right", flex: 1 }}>
+                      {insights.sharh.source}
+                    </Text>
+                  </View>
                   <Text
                     selectable
                     style={{ color: palette.text, fontSize: 15, lineHeight: 26, textAlign: "right", fontFamily: arabicFontFamily }}
                   >
                     {insights.sharh.text}
                   </Text>
+                  <OfflineTranslateBox
+                    open={translateTarget === "sharh"}
+                    sourceText={insights.sharh.text}
+                    sourceLang="ar"
+                    audioKey={`${refKey}-sharh`}
+                    audioTitle={insights.sharh.source}
+                    palette={palette}
+                    urduFontFamily={urduFontFamily}
+                    onClose={() => setTranslateTarget(null)}
+                  />
                 </View>
               ) : null}
             </View>

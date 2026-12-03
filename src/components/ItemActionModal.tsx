@@ -32,7 +32,7 @@ import { FadeSlideIn } from "./AnimatedViews";
 import { speakUrduText } from "../services/urduSpeech";
 
 export interface ActionableItem {
-  itemType: "hadith" | "dua" | "seerah" | "fiqh" | "usool" | "sharh" | "rijal" | "tareekh" | "hayatussahaba" | "deeniyat" | "poetry" | "ayah";
+  itemType: "hadith" | "dua" | "seerah" | "fiqh" | "usool" | "sharh" | "rijal" | "istilahat" | "tareekh" | "hayatussahaba" | "deeniyat" | "poetry" | "ayah";
   refKey: string;
   title: string;
   subtitle: string;

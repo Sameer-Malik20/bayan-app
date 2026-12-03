@@ -4,8 +4,12 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ThemePalette } from "../theme/tokens";
 import {
+  AudioSpeechLang,
+  getPreferredAudioLang,
   getUrduAudioState,
+  setPreferredAudioLang,
   stopUrduSpeech,
+  subscribePreferredAudioLang,
   subscribeUrduAudio,
   toggleUrduPauseResume,
   UrduAudioState,
@@ -17,9 +21,11 @@ export const AudioPlayerBar: React.FC<{
   insideModal?: boolean;
 }> = ({ palette, insideModal = false }) => {
   const [audio, setAudio] = useState<UrduAudioState>(() => getUrduAudioState());
+  const [prefLang, setPrefLang] = useState<AudioSpeechLang>(() => getPreferredAudioLang());
   const insets = useSafeAreaInsets();
 
   useEffect(() => subscribeUrduAudio(setAudio), []);
+  useEffect(() => subscribePreferredAudioLang(setPrefLang), []);
 
   if (audio.status === "idle") return null;
 
@@ -64,11 +70,38 @@ export const AudioPlayerBar: React.FC<{
               </Text>
               <Text style={{ color: palette.textMuted, fontSize: 10 }} numberOfLines={1}>
                 {audio.voiceMissingWarning
-                  ? "Urdu TTS voice not found on phone (requested ur-PK)"
+                  ? `${audio.langLabel} TTS voice not installed on phone`
                   : audio.status === "paused"
                   ? `Paused · ${audio.chunkIndex + 1}/${audio.totalChunks}`
-                  : `Urdu Audio · ${audio.chunkIndex + 1}/${audio.totalChunks}`}
+                  : `${audio.langLabel} · ${audio.chunkIndex + 1}/${audio.totalChunks}`}
               </Text>
+            </View>
+
+            <View style={{ flexDirection: "row", gap: 4 }}>
+              {(["ur", "hi", "en"] as AudioSpeechLang[]).map((l) => (
+                <TouchableOpacity
+                  key={l}
+                  onPress={() => setPreferredAudioLang(l)}
+                  style={{
+                    paddingHorizontal: 6,
+                    paddingVertical: 3,
+                    borderRadius: 999,
+                    borderWidth: 1,
+                    borderColor: prefLang === l ? palette.accent : palette.glassBorder,
+                    backgroundColor: prefLang === l ? palette.accentSoft : "transparent",
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: prefLang === l ? palette.accent : palette.textMuted,
+                      fontSize: 9.5,
+                      fontWeight: "800",
+                    }}
+                  >
+                    {l.toUpperCase()}
+                  </Text>
+                </TouchableOpacity>
+              ))}
             </View>
 
             <TouchableOpacity

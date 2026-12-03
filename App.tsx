@@ -6,9 +6,11 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { PALETTES, ThemeMode } from "./src/theme/tokens";
 import {
   DbInitProgress,
+  getAppStateFlag,
   getDbProgress,
   initCoreDatabase,
   initRemainingDatabasesInBackground,
+  setAppStateFlag,
   subscribeDbProgress,
 } from "./src/db/database";
 import { GlassBackground, GlassCard } from "./src/components/Glass";
@@ -17,7 +19,11 @@ import { FadeSlideIn, animateLayout } from "./src/components/AnimatedViews";
 import { GlassBottomBar, MainTab } from "./src/components/GlassBottomBar";
 import { GlassProgressBar } from "./src/components/GlassProgressBar";
 import { AudioPlayerBar } from "./src/components/AudioPlayerBar";
-import { AyahDetailModal } from "./src/components/AyahDetailModal";
+import { AyahDetailModal, AyahDetailSection } from "./src/components/AyahDetailModal";
+import { FeedbackModal } from "./src/components/FeedbackModal";
+import { OnboardingTourModal } from "./src/components/OnboardingTourModal";
+import { ScienceExplorerModal } from "./src/screens/ScienceExplorerView";
+import { QaIslamModal } from "./src/screens/QaIslamView";
 import {
   BackupRestoreModal,
   BookmarksModal,
@@ -48,10 +54,15 @@ export default function App() {
   const [trans2, setTrans2] = useState("SaheehInternational");
   const [tafseerTable, setTafseerTable] = useState("ibnekaseer");
 
-  const [ayahModal, setAyahModal] = useState<{ surah: number; ayah: number } | null>(null);
+  const [ayahModal, setAyahModal] = useState<{
+    surah: number;
+    ayah: number;
+    section?: AyahDetailSection;
+  } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchSeed, setSearchSeed] = useState("");
   const [activeToolModal, setActiveToolModal] = useState<ToolModalType | null>(null);
+  const [tourOpen, setTourOpen] = useState(false);
   const [selectedCollectionName, setSelectedCollectionName] = useState<string | null>(null);
   const [hadithJump, setHadithJump] = useState<{
     bookTable: string;
@@ -101,6 +112,11 @@ export default function App() {
   useEffect(() => {
     if (Platform.OS !== "android") return;
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (tourOpen) {
+        setTourOpen(false);
+        void setAppStateFlag("tour_done_v1", "1");
+        return true;
+      }
       if (ayahModal) {
         setAyahModal(null);
         return true;
@@ -129,7 +145,7 @@ export default function App() {
       return true;
     });
     return () => sub.remove();
-  }, [ayahModal, searchOpen, activeToolModal, activeTab]);
+  }, [tourOpen, ayahModal, searchOpen, activeToolModal, activeTab]);
 
   useEffect(() => {
     const unsub = subscribeDbProgress(setDbProgress);
@@ -149,13 +165,17 @@ export default function App() {
           .then(() => {
             if (active) setNastaleeqLoaded(true);
           })
-          .catch(() => {});
+          .catch(() => { });
 
         if (Platform.OS !== "web") {
           await initCoreDatabase();
-          if (active) setReady(true);
-          // Continue loading the 2 Hadith shards in the background with live progress
-          initRemainingDatabasesInBackground().catch(() => {});
+          const done = await getAppStateFlag("tour_done_v1").catch(() => null);
+          if (active) {
+            setReady(true);
+            if (done !== "1") setTourOpen(true);
+          }
+          // Pre-open only already-downloaded Hadith shards (no auto-downloads)
+          initRemainingDatabasesInBackground().catch(() => { });
         } else {
           if (active) setReady(true);
         }
@@ -184,7 +204,7 @@ export default function App() {
               Bayan
             </Text>
             <Text style={{ color: palette.textMuted, fontSize: 13, marginBottom: 24 }}>
-              Quran · Hadith · Tafseer (100% Offline)
+              Quran · Duas · Optional Offline Packs
             </Text>
             {initError ? (
               <GlassCard palette={palette} style={{ width: "100%", maxWidth: 360 }}>
@@ -222,7 +242,7 @@ export default function App() {
           </View>
         ) : (
           <>
-            {!dbProgress.allReady ? (
+            {dbProgress.stage.startsWith("Downloading") ? (
               <View style={styles.bgSyncBanner}>
                 <GlassCard palette={palette}>
                   <GlassProgressBar
@@ -238,88 +258,92 @@ export default function App() {
             <View style={{ flex: 1 }} {...tabSwipeResponder.panHandlers}>
               <FadeSlideIn triggerKey={activeTab} style={{ flex: 1 }}>
                 {activeTab === "home" && (
-                <HomeScreen
-                  palette={palette}
-                  arabicFontFamily="AlQalam"
-                  urduFontFamily={urduFont}
-                  hadithReady={dbProgress.hadith1Ready}
-                  collectionsTick={collectionsTick}
-                  onNavigateTab={(t) => {
-                    animateLayout();
-                    setActiveTab(t);
-                  }}
-                  onOpenAyah={(surah, ayah) => setAyahModal({ surah, ayah })}
-                  onOpenSearch={(q) => {
-                    setSearchSeed(q ?? "");
-                    setSearchOpen(true);
-                  }}
-                  onOpenLibraryKind={(kind: LibraryKind) => {
-                    animateLayout();
-                    setLibraryKind(kind);
-                    setActiveTab("seerah");
-                  }}
-                  onOpenModal={(m) => {
-                    if (m === "collections") setSelectedCollectionName(null);
-                    setActiveToolModal(m);
-                  }}
-                  onOpenCollectionDirect={(colName) => {
-                    setSelectedCollectionName(colName);
-                    setActiveToolModal("collections");
-                  }}
-                  onToggleTheme={() => {
-                    animateLayout();
-                    setThemeMode((m) => (m === "radiant" ? "daylight" : "radiant"));
-                  }}
-                />
-              )}
+                  <HomeScreen
+                    palette={palette}
+                    arabicFontFamily="AlQalam"
+                    urduFontFamily={urduFont}
+                    hadithReady={dbProgress.hadith1Ready}
+                    collectionsTick={collectionsTick}
+                    onNavigateTab={(t) => {
+                      animateLayout();
+                      setActiveTab(t);
+                    }}
+                    onOpenAyah={(surah, ayah) => setAyahModal({ surah, ayah })}
+                    onOpenSearch={(q) => {
+                      setSearchSeed(q ?? "");
+                      setSearchOpen(true);
+                    }}
+                    onOpenLibraryKind={(kind: LibraryKind) => {
+                      animateLayout();
+                      setLibraryKind(kind);
+                      setActiveTab("seerah");
+                    }}
+                    onOpenModal={(m) => {
+                      if (m === "collections") setSelectedCollectionName(null);
+                      setActiveToolModal(m);
+                    }}
+                    onOpenCollectionDirect={(colName) => {
+                      setSelectedCollectionName(colName);
+                      setActiveToolModal("collections");
+                    }}
+                    onToggleTheme={() => {
+                      animateLayout();
+                      setThemeMode((m) => (m === "radiant" ? "daylight" : "radiant"));
+                    }}
+                  />
+                )}
 
-              {activeTab === "quran" && (
-                <QuranScreen
-                  palette={palette}
-                  arabicFontFamily="AlQalam"
-                  urduFontFamily={urduFont}
-                  trans1={trans1}
-                  trans2={trans2}
-                  tafseerTable={tafseerTable}
-                  onChangePrefs={(t1, t2, tf) => {
-                    setTrans1(t1);
-                    setTrans2(t2);
-                    setTafseerTable(tf);
-                  }}
-                  onOpenAyah={(surah, ayah) => setAyahModal({ surah, ayah })}
-                  registerBackHandler={registerBackHandler}
-                />
-              )}
+                {activeTab === "quran" && (
+                  <QuranScreen
+                    palette={palette}
+                    arabicFontFamily="AlQalam"
+                    urduFontFamily={urduFont}
+                    trans1={trans1}
+                    trans2={trans2}
+                    tafseerTable={tafseerTable}
+                    onChangePrefs={(t1, t2, tf) => {
+                      setTrans1(t1);
+                      setTrans2(t2);
+                      setTafseerTable(tf);
+                    }}
+                    onOpenAyah={(surah, ayah, section) => setAyahModal({ surah, ayah, section })}
+                    onOpenSettings={() => setActiveToolModal("settings")}
+                    registerBackHandler={registerBackHandler}
+                  />
+                )}
 
-              {activeTab === "hadith" && (
-                <HadithScreen
-                  palette={palette}
-                  arabicFontFamily="AlQalam"
-                  urduFontFamily={urduFont}
-                  registerBackHandler={registerBackHandler}
-                  jumpTarget={hadithJump}
-                />
-              )}
+                {activeTab === "hadith" && (
+                  <HadithScreen
+                    palette={palette}
+                    arabicFontFamily="AlQalam"
+                    urduFontFamily={urduFont}
+                    onOpenSettings={() => setActiveToolModal("settings")}
+                    registerBackHandler={registerBackHandler}
+                    jumpTarget={hadithJump}
+                  />
+                )}
 
-              {activeTab === "azkaar" && (
-                <AzkaarScreen
-                  palette={palette}
-                  arabicFontFamily="AlQalam"
-                  urduFontFamily={urduFont}
-                  registerBackHandler={registerBackHandler}
-                  jumpTarget={azkaarJump}
-                />
-              )}
+                {activeTab === "azkaar" && (
+                  <AzkaarScreen
+                    palette={palette}
+                    arabicFontFamily="AlQalam"
+                    urduFontFamily={urduFont}
+                    registerBackHandler={registerBackHandler}
+                    jumpTarget={azkaarJump}
+                  />
+                )}
 
-              {activeTab === "seerah" && (
-                <SeerahLibraryScreen
-                  palette={palette}
-                  arabicFontFamily="AlQalam"
-                  urduFontFamily={urduFont}
-                  initialKind={libraryKind}
-                  registerBackHandler={registerBackHandler}
-                  jumpTarget={libraryJump}
-                />
+                {activeTab === "seerah" && (
+                  <SeerahLibraryScreen
+                    palette={palette}
+                    arabicFontFamily="AlQalam"
+                    urduFontFamily={urduFont}
+                    initialKind={libraryKind}
+                    onOpenAyah={(surah, ayah, section) => setAyahModal({ surah, ayah, section })}
+                    onOpenSettings={() => setActiveToolModal("settings")}
+                    registerBackHandler={registerBackHandler}
+                    jumpTarget={libraryJump}
+                  />
                 )}
               </FadeSlideIn>
             </View>
@@ -340,9 +364,11 @@ export default function App() {
                 visible
                 surahNumber={ayahModal.surah}
                 ayahNumber={ayahModal.ayah}
+                initialSection={ayahModal.section}
                 palette={palette}
                 arabicFontFamily="AlQalam"
                 urduFontFamily={urduFont}
+                onOpenSettings={() => setActiveToolModal("settings")}
                 onClose={() => setAyahModal(null)}
               />
             ) : null}
@@ -354,6 +380,7 @@ export default function App() {
               arabicFontFamily="AlQalam"
               urduFontFamily={urduFont}
               onClose={() => setSearchOpen(false)}
+              onOpenSettings={() => setActiveToolModal("settings")}
               onOpenAyah={(surah, ayah) => setAyahModal({ surah, ayah })}
               onOpenInChapter={(bookTable, chapterId) => {
                 setActiveTab("hadith");
@@ -391,6 +418,41 @@ export default function App() {
               palette={palette}
               onClose={() => setActiveToolModal(null)}
               onRestored={() => setCollectionsTick((t) => t + 1)}
+            />
+
+            <ScienceExplorerModal
+              visible={activeToolModal === "science"}
+              palette={palette}
+              urduFontFamily={urduFont}
+              onOpenAyah={(surah, ayah) => {
+                setAyahModal({ surah, ayah, section: "science" });
+              }}
+              onOpenSettings={() => setActiveToolModal("settings")}
+              onClose={() => setActiveToolModal(null)}
+            />
+
+            <QaIslamModal
+              visible={activeToolModal === "qa"}
+              palette={palette}
+              urduFontFamily={urduFont}
+              onOpenAyah={(surah, ayah) => {
+                setAyahModal({ surah, ayah });
+              }}
+              onOpenLibraryKind={(k) => {
+                setActiveToolModal(null);
+                animateLayout();
+                setLibraryKind(k);
+                setActiveTab("seerah");
+              }}
+              onOpenScience={() => setActiveToolModal("science")}
+              onOpenSettings={() => setActiveToolModal("settings")}
+              onClose={() => setActiveToolModal(null)}
+            />
+
+            <FeedbackModal
+              visible={activeToolModal === "feedback"}
+              palette={palette}
+              onClose={() => setActiveToolModal(null)}
             />
 
             <PrayerQiblaModal
@@ -436,7 +498,19 @@ export default function App() {
                 setTrans1(t1);
                 setTafseerTable(tf);
               }}
+              onOpenFeedback={() => setActiveToolModal("feedback")}
+              onOpenTour={() => setTourOpen(true)}
               onClose={() => setActiveToolModal(null)}
+            />
+
+            <OnboardingTourModal
+              visible={tourOpen}
+              palette={palette}
+              onFinish={() => {
+                setTourOpen(false);
+                void setAppStateFlag("tour_done_v1", "1");
+              }}
+              onOpenSettings={() => setActiveToolModal("settings")}
             />
           </>
         )}
